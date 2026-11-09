@@ -1,0 +1,1487 @@
+<title>Site Console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+  :root {
+    --ground:      #F1F2F7;
+    --surface:     #FFFFFF;
+    --surface-2:   #F7F8FC;
+    --line:        #E0E2EC;
+    --line-strong: #C9CCDB;
+    --ink:         #14161E;
+    --ink-2:       #4E5468;
+    --ink-3:       #7C8296;
+    --accent:      #4A4FD1;
+    --accent-soft: #E7E8FB;
+    --ok-solid:    #177951;
+    --warn-solid:  #A06611;
+    --bad-solid:   #A83232;
+    --unknown-solid: #6E7691;
+    --shadow:      0 1px 2px rgba(20, 22, 30, .06), 0 8px 24px -12px rgba(20, 22, 30, .18);
+    --radius:      10px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground: #0D0F15; --surface: #151821; --surface-2: #1B1F2A;
+      --line: #262B37; --line-strong: #39404F;
+      --ink: #E9EBF2; --ink-2: #A6AEC2; --ink-3: #7A8298;
+      --accent: #8E92FF; --accent-soft: #23264A;
+      --ok-solid: #3FCE8B; --warn-solid: #DFA346; --bad-solid: #E58080;
+      --unknown-solid: #7F89A4;
+      --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.7);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground: #0D0F15; --surface: #151821; --surface-2: #1B1F2A;
+    --line: #262B37; --line-strong: #39404F;
+    --ink: #E9EBF2; --ink-2: #A6AEC2; --ink-3: #7A8298;
+    --accent: #8E92FF; --accent-soft: #23264A;
+    --ok-solid: #3FCE8B; --warn-solid: #DFA346; --bad-solid: #E58080;
+    --unknown-solid: #7F89A4;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.7);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-size: 15px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace; }
+
+  header {
+    position: sticky; top: 0; z-index: 30;
+    background: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .bar {
+    max-width: 1240px; margin: 0 auto; padding: 14px 20px;
+    display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+  }
+  .brand { font-weight: 700; font-size: 17px; letter-spacing: -0.01em; margin-right: 4px; }
+  .brand span { color: var(--ink-3); font-weight: 500; }
+
+  nav { display: flex; gap: 4px; }
+  nav button {
+    font: inherit; font-weight: 500; font-size: 14px;
+    background: none; border: 0; border-radius: 7px;
+    padding: 7px 13px; color: var(--ink-2); cursor: pointer;
+  }
+  nav button:hover { background: var(--surface-2); color: var(--ink); }
+  nav button[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+
+  .chips { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip {
+    display: flex; align-items: baseline; gap: 6px;
+    background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 12px; font-size: 13px; color: var(--ink-2);
+  }
+  .chip b { font-family: "IBM Plex Mono", monospace; color: var(--ink); font-weight: 600; }
+  .chip.alert { border-color: var(--warn-solid); color: var(--warn-solid); }
+  .chip.alert b { color: var(--warn-solid); }
+
+  main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 72px; }
+  .panel[hidden] { display: none; }
+
+  h2 {
+    font-size: 15px; font-weight: 600; letter-spacing: 0.02em;
+    margin: 0 0 14px; color: var(--ink-2);
+  }
+  .section + .section { margin-top: 34px; }
+
+  .toolbar {
+    display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+    margin-bottom: 18px;
+  }
+  select, input[type=text], input[type=number], input[type=password], input[type=search] {
+    font: inherit; font-size: 14px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: 8px; padding: 7px 10px; min-width: 0;
+  }
+  input:focus-visible, select:focus-visible, button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+  }
+  label.field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--ink-2); }
+  /* The display:flex above outranks the browser's own [hidden] rule, so a
+     field hidden by script (the counting-line choice on a face camera) would
+     otherwise stay on screen. */
+  label.field[hidden] { display: none; }
+  label.field input, label.field select { width: 100%; }
+  label.inline { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-2); }
+
+  button.action {
+    font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer;
+    background: var(--surface); color: var(--ink);
+    border: 1px solid var(--line-strong); border-radius: 8px; padding: 7px 13px;
+  }
+  button.action:hover { background: var(--surface-2); }
+  button.action.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.action.primary:hover { filter: brightness(1.08); }
+  button.action.danger { color: var(--bad-solid); border-color: var(--bad-solid); }
+  button.action:disabled { opacity: .5; cursor: default; }
+
+  .grid { display: grid; gap: 16px; }
+  .grid.cams { grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); }
+  .grid.shots { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+  .grid.folks { grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+  }
+  .card .body { padding: 13px 15px; }
+  .card .row { display: flex; align-items: center; gap: 9px; }
+  .title { font-weight: 600; font-size: 14.5px; }
+  .meta { font-size: 12.5px; color: var(--ink-3); font-family: "IBM Plex Mono", monospace; }
+
+  .feed-wrap {
+    position: relative; width: 100%; aspect-ratio: 16/9;
+    background: #0B0D12; border-bottom: 1px solid var(--line);
+    overflow: hidden;
+  }
+  .feed-wrap .feed {
+    display: block; width: 100%; height: 100%; object-fit: cover;
+    background: #0B0D12; border-bottom: 0;
+  }
+  .card { position: relative; }
+  .feednote {
+    position: absolute; inset: 0;
+    display: grid; place-items: center;
+    color: var(--ink-3); font-size: 13px; pointer-events: none;
+  }
+  .feednote[hidden] { display: none; }
+
+  .expand-btn {
+    position: absolute; bottom: 8px; right: 8px; z-index: 4;
+    display: flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; border-radius: 6px;
+    background: rgba(18, 22, 34, 0.78);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #FFFFFF; cursor: pointer; padding: 0;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+    transition: background 0.15s, transform 0.15s, border-color 0.15s;
+  }
+  .expand-btn:hover {
+    background: rgba(30, 36, 54, 0.95);
+    border-color: rgba(255, 255, 255, 0.6);
+    transform: scale(1.08);
+  }
+  .expand-btn:active { transform: scale(0.95); }
+
+  /* Expanded Modal */
+  .expand-modal {
+    position: fixed; inset: 0; z-index: 1000;
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .expand-modal[hidden] { display: none; }
+  .expand-backdrop {
+    position: absolute; inset: 0;
+    background: rgba(8, 10, 16, 0.86);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .expand-content {
+    position: relative; z-index: 2;
+    display: flex; flex-direction: column;
+    width: 100%; max-width: 1280px; max-height: 94vh;
+    background: var(--surface); border: 1px solid var(--line-strong);
+    border-radius: var(--radius); box-shadow: 0 20px 60px rgba(0,0,0,0.65);
+    overflow: hidden; animation: popIn .18s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes popIn {
+    from { opacity: 0; transform: scale(0.96); }
+    to { opacity: 1; transform: scale(1); }
+  }
+  .expand-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 18px; background: var(--surface-2);
+    border-bottom: 1px solid var(--line); gap: 12px;
+  }
+  .expand-title-wrap { display: flex; align-items: center; gap: 10px; }
+  .expand-title { font-weight: 600; font-size: 16px; }
+  .expand-meta { font-family: "IBM Plex Mono", monospace; font-size: 13px; color: var(--ink-3); }
+  .expand-controls { display: flex; align-items: center; gap: 8px; }
+  .expand-btn-icon {
+    display: flex; align-items: center; justify-content: center;
+    width: 34px; height: 34px; border-radius: 7px;
+    background: var(--surface); border: 1px solid var(--line);
+    color: var(--ink-2); cursor: pointer; padding: 0;
+    transition: background 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .expand-btn-icon:hover { background: var(--surface-2); color: var(--ink); border-color: var(--line-strong); }
+  .expand-body {
+    position: relative; background: #000;
+    display: flex; align-items: center; justify-content: center;
+    width: 100%; min-height: 380px; max-height: calc(94vh - 65px);
+    overflow: hidden;
+  }
+  .expand-feed {
+    max-width: 100%; max-height: calc(94vh - 65px); width: auto; height: auto;
+    object-fit: contain; display: block;
+  }
+  .expand-note {
+    position: absolute; inset: 0;
+    display: grid; place-items: center;
+    color: #A6AEC2; font-size: 15px; pointer-events: none;
+  }
+  .expand-note[hidden] { display: none; }
+
+  .shot { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--surface-2); }
+  .avatar { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--surface-2); }
+
+  .tag {
+    font-family: "IBM Plex Mono", monospace; font-size: 10.5px; font-weight: 500;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    border-radius: 5px; padding: 2px 7px; border: 1px solid currentColor;
+  }
+  .tag.face { color: var(--accent); }
+  .tag.count { color: var(--ok-solid); }
+  .tag.off { color: var(--ink-3); }
+  .tag.named { color: var(--ok-solid); }
+  .tag.stranger { color: var(--unknown-solid); }
+  .tag.unknown { color: var(--warn-solid); }
+  .tag.done { color: var(--ink-3); }
+  .tag.run { color: var(--ok-solid); }
+  .tag.stopped { color: var(--ink-3); }
+  .tag.crashed { color: var(--bad-solid); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; margin-right: 5px; }
+  .dot.on { background: var(--ok-solid); }
+  .dot.off { background: var(--ink-3); }
+  .dot.bad { background: var(--bad-solid); }
+  pre.log {
+    margin: 10px 0 0; padding: 10px 12px; background: var(--surface-2);
+    border: 1px solid var(--line); border-radius: 7px;
+    font-family: "IBM Plex Mono", monospace; font-size: 11.5px; line-height: 1.45;
+    color: var(--ink-2); max-height: 150px; overflow: auto; white-space: pre-wrap;
+  }
+
+  .empty {
+    border: 1px dashed var(--line-strong); border-radius: var(--radius);
+    padding: 34px 22px; text-align: center; color: var(--ink-3); font-size: 14px;
+  }
+  .empty b { display: block; color: var(--ink-2); font-size: 15px; margin-bottom: 5px; }
+
+  .form {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 18px; box-shadow: var(--shadow);
+  }
+  .form .cols { display: grid; gap: 13px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+  .form footer { display: flex; gap: 9px; margin-top: 16px; flex-wrap: wrap; align-items: center; }
+  .hint { font-size: 12.5px; color: var(--ink-3); margin-top: 9px; }
+  .result { font-size: 13px; font-family: "IBM Plex Mono", monospace; }
+  .result.ok { color: var(--ok-solid); }
+  .result.bad { color: var(--bad-solid); }
+
+  dialog {
+    border: 1px solid var(--line); border-radius: var(--radius); padding: 0;
+    background: var(--surface); color: var(--ink); box-shadow: var(--shadow);
+    max-width: 380px; width: calc(100% - 32px);
+  }
+  dialog::backdrop { background: rgba(8, 10, 16, .55); }
+  dialog .body { padding: 20px; }
+  dialog h3 { margin: 0 0 4px; font-size: 16px; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    background: var(--ink); color: var(--ground); padding: 10px 18px;
+    border-radius: 999px; font-size: 14px; box-shadow: var(--shadow); z-index: 60;
+  }
+  .toast[hidden] { display: none; }
+
+  @media (max-width: 620px) {
+    .chips { width: 100%; margin-left: 0; }
+    .bar { gap: 12px; }
+  }
+</style>
+
+<header>
+  <div class="bar">
+    <div class="brand">Site Console <span id="siteName"></span></div>
+    <nav role="tablist">
+      <button role="tab" data-tab="live" aria-selected="true">Live</button>
+      <button role="tab" data-tab="sightings" aria-selected="false">Sightings</button>
+      <button role="tab" data-tab="people" aria-selected="false">People</button>
+      <button role="tab" data-tab="settings" aria-selected="false">Settings</button>
+    </nav>
+    <div class="chips" id="chips"></div>
+  </div>
+</header>
+
+<main>
+  <!-- LIVE -->
+  <section class="panel" id="panel-live">
+    <div class="toolbar">
+      <h2 style="margin:0">Cameras on this site</h2>
+      <button class="action" id="refreshCams" style="margin-left:auto">Refresh</button>
+    </div>
+    <div class="grid cams" id="camGrid"></div>
+  </section>
+
+  <!-- SIGHTINGS -->
+  <section class="panel" id="panel-sightings" hidden>
+    <div class="toolbar">
+      <select id="fKind">
+        <option value="all">Everyone</option>
+        <option value="unknown">Not recognised</option>
+        <option value="strangers">Repeat visitors</option>
+        <option value="named">Known people</option>
+      </select>
+      <select id="fCamera"><option value="">All cameras</option></select>
+      <select id="fDays">
+        <option value="1">Today</option>
+        <option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option>
+      </select>
+      <input type="search" id="fQuery" placeholder="Search by name">
+      <button class="action" id="refreshEvents" style="margin-left:auto">Refresh</button>
+    </div>
+    <div class="section" style="margin-top:0">
+      <div class="toolbar" style="margin-bottom:12px">
+        <h2 style="margin:0">Seen in the last <select id="fWindow" style="padding:3px 7px">
+          <option value="5">5 minutes</option>
+          <option value="15" selected>15 minutes</option>
+          <option value="60">hour</option>
+        </select></h2>
+        <span class="meta" id="presentNote" style="margin-left:auto"></span>
+      </div>
+      <div class="grid folks" id="presentGrid"></div>
+    </div>
+    <div class="section">
+      <h2>Every sighting</h2>
+      <div class="grid shots" id="shotGrid"></div>
+    </div>
+  </section>
+
+  <!-- PEOPLE -->
+  <section class="panel" id="panel-people" hidden>
+    <div class="toolbar">
+      <h2 style="margin:0">Enrolled people</h2>
+    </div>
+    <div class="grid folks" id="folkGrid"></div>
+    <p class="hint">Add someone by naming one of their sightings on the Sightings tab. Changes here
+      take effect when the capture service next reloads its gallery.</p>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="panel" id="panel-settings" hidden>
+    <div class="section">
+      <h2>Unique visitor counting</h2>
+      <div class="form">
+        <div class="cols">
+          <label class="field">Store opens
+            <input type="text" id="vOpen" placeholder="09:00">
+          </label>
+          <label class="field">Store closes
+            <input type="text" id="vClose" placeholder="21:00">
+          </label>
+        </div>
+        <footer>
+          <label class="inline"><input type="checkbox" id="vEnabled"> Count distinct unenrolled visitors per day</label>
+          <button class="action primary" id="saveVisitorTracking" style="margin-left:auto">Save</button>
+          <span class="result" id="visitorResult"></span>
+        </footer>
+        <p class="hint">Applies to unenrolled faces only — enrolled staff are recognised as normal and
+          this never touches their data. For the time it's counting today's visitors, this <b>is</b>
+          facial recognition of people who haven't opted in (GDPR Art. 9 / BIPA / India's DPDP Act 2023
+          territory) — a lawful basis and entrance signage are a business decision, not something this
+          toggle settles. What it does limit: nobody's face data survives past closing time. At close,
+          today's count is kept forever and every face embedding and photo behind it is deleted.</p>
+        <div id="visitorLive" class="row" style="margin-top:14px;gap:14px;flex-wrap:wrap"></div>
+        <div id="visitorRecent" class="scroll" style="margin-top:10px"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Stock2Track connection</h2>
+      <div class="form">
+        <div class="cols">
+          <label class="field">Site name
+            <input type="text" id="sSite" placeholder="Bengaluru — MG Road">
+          </label>
+          <label class="field">Base URL
+            <input type="text" id="sUrl" placeholder="https://s2tv11.catchus.in/api/footfall">
+          </label>
+          <label class="field">Device id <span style="color:var(--ink-3)">(X-Device-Id)</span>
+            <input type="text" id="sDeviceId" placeholder="e.g. VISION-PC-01">
+          </label>
+          <label class="field">Device key <span style="color:var(--ink-3)">(X-Device-Key)</span>
+            <input type="password" id="sKey" placeholder="not set">
+          </label>
+          <label class="field">Batch size
+            <input type="number" id="sBatch" min="1" max="500">
+          </label>
+          <label class="field">Poll every (seconds)
+            <input type="number" id="sInterval" min="5" max="3600">
+          </label>
+        </div>
+        <footer>
+          <label class="inline"><input type="checkbox" id="sEnabled"> Sync crossings to Stock2Track</label>
+          <button class="action primary" id="saveSettings" style="margin-left:auto">Save</button>
+          <span class="result" id="settingsResult"></span>
+        </footer>
+        <p class="hint">By default, sends <b>crossings only</b> — direction, time, camera. Never a face, a
+          name, an image or an embedding; there is no field for one. An enrolled person's crossing is sent
+          as <code>personType: Employee</code> with no name attached.</p>
+        <p class="hint">Both id and key come from Stock2Track when they register this device — issued once,
+          shown once. The device key here is the sync agent's own key, separate from any camera password.</p>
+        <div class="row" style="margin-top:14px;padding:12px;border:1px solid var(--warn-solid);border-radius:8px;gap:10px;align-items:flex-start">
+          <label class="inline" style="align-items:flex-start"><input type="checkbox" id="sLevel2" style="margin-top:3px"> <span>Also sync individual face sightings (Level&nbsp;2)</span></label>
+        </div>
+        <p class="hint"><b>Do not turn this on without confirming with Stock2Track first.</b> Their own
+          spec says an unauthorised device gets every such event <b>rejected outright</b> — this isn't a
+          quiet failure, it's designed to make sure you find out rather than assume it worked. When on: a
+          recognised staff member is still sent as <code>Employee</code> with no name; an unrecognised
+          visitor is sent as <code>Guest</code> with an anonymous, stable id (never a name, never a photo).
+          This is biometric processing under India's DPDP Act 2023 for as long as it runs, whether or not a
+          name is attached — see the architecture notes on the consent gate before enabling this for real.</p>
+        <div class="row" style="margin-top:14px;gap:16px;flex-wrap:wrap">
+          <label class="inline"><input type="checkbox" id="sGoods"> Sync goods deliveries</label>
+          <label class="inline"><input type="checkbox" id="sVisitors"> Sync daily unique visitors</label>
+          <label class="inline"><input type="checkbox" id="sAttendance"> Sync staff attendance (names)</label>
+        </div>
+        <p class="hint">Animesha's other streams, sent to the same Stock2Track host on the same device key.
+          Goods counts and the day's unique-visitor number identify nobody. Staff attendance sends enrolled
+          workers' <b>names</b> with their first-in and last-out times, so it is off by default and is only
+          sent when Stock2Track has <i>also</i> ticked "Staff attendance" for this PC — customers are never
+          in attendance, by construction.</p>
+        <div class="row" style="margin-top:14px;gap:10px;flex-wrap:wrap">
+          <span class="meta" id="s2tStatusLine">checking…</span>
+          <button class="action" id="s2tToggle" style="margin-left:auto">Start</button>
+        </div>
+        <pre class="log" id="s2tLog" hidden></pre>
+        <p class="hint">Each camera also needs the id <b>Stock2Track</b> registered for it — set that on
+          the camera's own card below (<code>Stock2Track camera ID</code>). A camera with none set is
+          skipped, not guessed at.</p>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="toolbar">
+        <h2 style="margin:0">Cameras</h2>
+        <button class="action" id="importEnv" style="margin-left:auto">Import from .env</button>
+      </div>
+      <div class="grid cams" id="camList" style="margin-bottom:18px"></div>
+      <div class="form">
+        <div class="cols">
+          <label class="field">Id used in the log
+            <input type="text" id="cSlot" placeholder="front-door">
+          </label>
+          <label class="field">Display name
+            <input type="text" id="cLabel" placeholder="Front door">
+          </label>
+          <label class="field">Used for
+            <select id="cRole">
+              <option value="face">Recognising people</option>
+              <option value="count">Counting in and out</option>
+            </select>
+          </label>
+          <label class="field" id="cLineWrap">Counting Line
+            <select id="cCountingLine">
+              <option value="vertical">Vertical (Left → Right IN)</option>
+              <option value="vertical_flip">Vertical (Right → Left IN)</option>
+              <option value="horizontal">Horizontal (Top → Bottom IN)</option>
+              <option value="horizontal_flip">Horizontal (Bottom → Top IN)</option>
+            </select>
+          </label>
+          <label class="field">Scheme
+            <select id="cScheme">
+              <option value="rtsps">rtsps</option>
+              <option value="rtsp">rtsp</option>
+              <option value="http">http</option>
+            </select>
+          </label>
+          <label class="field">MAC address <span style="color:var(--ink-3)">(preferred)</span>
+            <input type="text" id="cMac" placeholder="5c:35:48:fb:40:a0">
+          </label>
+          <label class="field">IP address <span style="color:var(--ink-3)">(optional)</span>
+            <input type="text" id="cHost" placeholder="found from the MAC">
+          </label>
+          <label class="field">Port
+            <input type="number" id="cPort" value="554">
+          </label>
+          <label class="field">Username
+            <input type="text" id="cUser" placeholder="admin">
+          </label>
+          <label class="field">Password
+            <input type="password" id="cSecret" placeholder="not set">
+          </label>
+        </div>
+        <label class="field" style="margin-top:13px">Stream path
+          <input type="text" id="cPath" value="/video/live?channel=1&subtype={subtype}">
+        </label>
+        <label class="field" style="margin-top:13px">Stock2Track camera ID <span style="color:var(--ink-3)">(from Stock2Track, e.g. CAM01 — leave blank to exclude this camera from sync)</span>
+          <input type="text" id="cS2tId" placeholder="not registered">
+        </label>
+        <div id="bodyReidRow" class="row" style="margin-top:13px;gap:10px;align-items:flex-start">
+          <label class="inline"><input type="checkbox" id="cBodyReid"> Reduce duplicate strangers</label>
+          <span class="meta" id="fragHint" style="margin-left:auto"></span>
+        </div>
+        <p class="hint" id="bodyReidHint">Costs a real pause (~350ms) in this camera's video every time a
+          new visitor is minted — worth it only on a camera where the same stranger keeps getting counted
+          as several different people. See the ratio on the right once this camera has some history.</p>
+        <footer>
+          <label class="inline"><input type="checkbox" id="cEnabled" checked> Enabled</label>
+          <button class="action" id="findCam">Find on network</button>
+          <button class="action" id="testCam">Test connection</button>
+          <button class="action primary" id="saveCam">Save camera</button>
+          <button class="action" id="clearCam">Clear</button>
+          <span class="result" id="camResult"></span>
+        </footer>
+        <p class="hint"><b>Use the MAC, not the IP.</b> Your router hands cameras a new IP whenever
+          they reconnect, and the MAC never changes — so the system looks the address up each time
+          rather than storing one that goes stale. Leave the IP field blank unless the camera has a
+          static address you set yourself, in which case it wins. The MAC is printed on the camera,
+          and <b>Find on network</b> will search for it.</p>
+        <p class="hint"><code>{subtype}</code> is replaced with 0 for the capture service and 1 for
+          live preview, so watching a camera here does not compete with the stream that is counting.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<dialog id="nameDialog">
+  <form method="dialog" class="body">
+    <h3>Who is this?</h3>
+    <p class="hint" style="margin:0 0 14px">The crop is copied into this person's folder. Pick an
+      existing name to add another sample of them.</p>
+    <input type="text" id="nameInput" list="peopleList" placeholder="Full name" style="width:100%" required>
+    <datalist id="peopleList"></datalist>
+    <footer style="display:flex;gap:9px;margin-top:16px;justify-content:flex-end">
+      <button class="action" value="cancel" formnovalidate>Cancel</button>
+      <button class="action primary" id="nameConfirm" value="ok">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" hidden></div>
+
+<!-- EXPANDED CAMERA MODAL -->
+<div id="expandModal" class="expand-modal" hidden>
+  <div class="expand-backdrop" onclick="closeExpandView()"></div>
+  <div class="expand-content">
+    <div class="expand-header">
+      <div class="expand-title-wrap">
+        <span class="expand-title" id="expandTitle">Camera</span>
+        <span class="expand-meta" id="expandMeta"></span>
+        <span class="tag" id="expandRole"></span>
+      </div>
+      <div class="expand-controls">
+        <button class="expand-btn-icon" onclick="toggleExpandFullscreen()" title="Fullscreen" aria-label="Fullscreen">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/>
+          </svg>
+        </button>
+        <button class="expand-btn-icon" onclick="closeExpandView()" title="Close (Esc)" aria-label="Close">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="expand-body">
+      <img id="expandFeed" class="expand-feed" alt="Expanded view" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+      <div id="expandNote" class="expand-note">connecting…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const state = { cameras: [], people: [], settings: {}, editing: null };
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || response.statusText);
+  return payload;
+}
+const postJSON = (path, body) =>
+  api(path, { method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body) });
+
+let toastTimer = null;
+function toast(message) {
+  const element = $("toast");
+  element.textContent = message;
+  element.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { element.hidden = true; }, 2600);
+}
+
+function when(iso) {
+  const at = new Date(iso.replace(" ", "T"));
+  if (Number.isNaN(at.getTime())) return iso;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const clock = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return at >= today ? clock
+    : at.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + clock;
+}
+
+// -- tabs -----------------------------------------------------------------
+
+document.querySelectorAll("nav button").forEach((button) => {
+  button.addEventListener("click", () => {
+    document.querySelectorAll("nav button").forEach((other) =>
+      other.setAttribute("aria-selected", String(other === button)));
+    document.querySelectorAll(".panel").forEach((panel) =>
+      panel.hidden = panel.id !== "panel-" + button.dataset.tab);
+    if (button.dataset.tab === "sightings") { loadPresent(); loadEvents(); sightingsStart(); }
+    else sightingsStop();
+    if (button.dataset.tab === "live") { drawCameras(); feedsStart(); }
+    else feedsStop();
+  });
+});
+
+// -- overview -------------------------------------------------------------
+
+function drawChips(summary) {
+  const chips = [
+    ["here now", summary.present, false],
+    ["sightings today", summary.sightings_today, false],
+    ["in / out", `${summary.entries_today} / ${summary.exits_today}`, false],
+    ["to review", summary.to_review, summary.to_review > 0],
+  ];
+  const tracking = state.visitorTracking;
+  if (tracking && tracking.enabled && tracking.today !== null) {
+    chips.push(["unique today", tracking.today, false]);
+  }
+  $("chips").innerHTML = chips.map(([label, value, alert]) =>
+    `<div class="chip${alert ? " alert" : ""}">${label} <b>${value}</b></div>`).join("");
+}
+
+// -- live -----------------------------------------------------------------
+
+function drawCameras() {
+  const grid = $("camGrid");
+  const live = state.cameras.filter((camera) => camera.enabled);
+  if (!live.length) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cameras yet</b>
+      Add one on the Settings tab and it will appear here.</div>`;
+    return;
+  }
+  grid.innerHTML = live.map((camera) => {
+    const svc = camera.service || { running: false };
+    return `
+    <div class="card">
+      <div class="feed-wrap">
+        <img class="feed" data-slot="${camera.slot}" alt="Live view of ${camera.label}"
+             src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+        <div class="feednote" data-note="${camera.slot}">connecting…</div>
+        <button class="expand-btn" data-expand="${camera.slot}" title="Expand view" aria-label="Expand camera view">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <polyline points="9 21 3 21 3 15"></polyline>
+            <line x1="21" y1="3" x2="14" y2="10"></line>
+            <line x1="3" y1="21" x2="10" y2="14"></line>
+          </svg>
+        </button>
+      </div>
+      <div class="body">
+        <div class="row">
+          <div>
+            <div class="title">${camera.label}</div>
+            <div class="meta">${camera.resolved_ip || camera.host || "address unknown"}</div>
+          </div>
+          <span class="tag ${camera.role}" style="margin-left:auto">${
+            camera.role === "count" ? "counting" : "faces"}</span>
+        </div>
+        <div class="row" style="margin-top:11px;gap:7px">
+          <span class="meta"><span class="dot ${
+            svc.running ? "on" : (svc.exited ? "bad" : "off")}"></span>${
+            svc.running ? "running since " + when(svc.since)
+                        : (svc.exited ? "stopped unexpectedly" : "not running")}</span>
+          <button class="action" data-${svc.running ? "stop" : "start"}="${camera.slot}"
+                  style="margin-left:auto">${svc.running ? "Stop" : "Start"}</button>
+        </div>
+        ${svc.exited && svc.tail ? `<pre class="log">${escapeHTML(svc.tail)}</pre>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+  if (!$("panel-live").hidden && !document.hidden) feedsStart();
+}
+
+// Live view polls single snapshots rather than holding an MJPEG stream open.
+// A stream per camera is a browser connection per camera held open forever, and
+// browsers allow about six to one origin -- after a few redraws the stale ones
+// saturate the pool and every /api call queues behind them, which looks like
+// the whole console hanging. Polling costs one short request per second and
+// shares the same decoded frame server-side.
+const FEED_INTERVAL_MS = 1000;
+let feedTimer = null;
+
+function feedsStop() {
+  if (feedTimer) clearInterval(feedTimer);
+  feedTimer = null;
+}
+
+function feedsStart() {
+  feedsStop();
+  const tick = () => {
+    if (document.hidden) return;
+    document.querySelectorAll("img.feed[data-slot]").forEach((img) => {
+      const slot = img.dataset.slot;
+      const note = document.querySelector(`[data-note="${slot}"]`);
+      const next = new Image();
+      next.onload = () => {
+        img.dataset.ok = "1";
+        img.src = next.src;
+        if (note) note.hidden = true;
+      };
+      next.onerror = () => {
+        // Only complain if we have never had a frame -- a single dropped poll
+        // on a working camera should not blank the picture.
+        if (!img.dataset.ok && note) { note.hidden = false; note.textContent = "no signal"; }
+      };
+      next.src = `/snapshot?slot=${encodeURIComponent(slot)}&t=${Date.now()}`;
+    });
+  };
+  tick();
+  feedTimer = setInterval(tick, FEED_INTERVAL_MS);
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) { feedsStop(); sightingsStop(); return; }
+  if (!$("panel-live").hidden) feedsStart();
+  if (!$("panel-sightings").hidden) { loadPresent(); loadEvents(); sightingsStart(); }
+});
+
+function escapeHTML(text) {
+  return String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+}
+
+$("refreshCams").addEventListener("click", async () => {
+  await refreshCameras();
+  toast("Reconnecting");
+});
+
+$("camGrid").addEventListener("click", async (click) => {
+  const expandButton = click.target.closest("[data-expand]");
+  if (expandButton) {
+    openExpandView(expandButton.dataset.expand);
+    return;
+  }
+
+  const startButton = click.target.closest("[data-start]");
+  const stopButton = click.target.closest("[data-stop]");
+  const button = startButton || stopButton;
+  if (!button) return;
+  const slot = button.dataset.start || button.dataset.stop;
+  button.disabled = true;
+  button.textContent = startButton ? "Starting…" : "Stopping…";
+  try {
+    if (startButton) {
+      const answer = await postJSON("/api/cameras/start", { slot });
+      if (answer.started) toast(`${slot} started`);
+      else if (answer.already) toast(`${slot} is already running`);
+      else toast(answer.error || "could not start");
+    } else {
+      const answer = await postJSON("/api/cameras/stop", { slot });
+      toast(answer.stopped ? `${slot} stopped` : (answer.error || "not running"));
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    await refreshCameras();
+  }
+});
+
+// -- expanded camera modal ------------------------------------------------
+let activeExpandSlot = null;
+let expandTimer = null;
+
+function openExpandView(slot) {
+  const camera = state.cameras.find((c) => c.slot === slot);
+  activeExpandSlot = slot;
+  $("expandTitle").textContent = camera ? camera.label : slot;
+  $("expandMeta").textContent = (camera && (camera.resolved_ip || camera.host)) || "";
+  const roleTag = $("expandRole");
+  if (camera) {
+    roleTag.className = "tag " + (camera.role || "");
+    roleTag.textContent = camera.role === "count" ? "counting" : "faces";
+    roleTag.style.display = "";
+  } else {
+    roleTag.style.display = "none";
+  }
+  $("expandModal").hidden = false;
+  document.body.style.overflow = "hidden";
+
+  const feed = $("expandFeed");
+  const note = $("expandNote");
+  feed.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  note.hidden = false;
+  note.textContent = "connecting…";
+
+  const tickExpand = () => {
+    if (!activeExpandSlot || $("expandModal").hidden) return;
+    const next = new Image();
+    next.onload = () => {
+      feed.src = next.src;
+      note.hidden = true;
+    };
+    next.onerror = () => {
+      if (!feed.src.startsWith("http")) { note.hidden = false; note.textContent = "no signal"; }
+    };
+    next.src = `/snapshot?slot=${encodeURIComponent(activeExpandSlot)}&t=${Date.now()}`;
+  };
+  tickExpand();
+  if (expandTimer) clearInterval(expandTimer);
+  expandTimer = setInterval(tickExpand, 700);
+}
+
+function closeExpandView() {
+  $("expandModal").hidden = true;
+  document.body.style.overflow = "";
+  activeExpandSlot = null;
+  if (expandTimer) clearInterval(expandTimer);
+  expandTimer = null;
+  $("expandFeed").src = "";
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+function toggleExpandFullscreen() {
+  const modal = $("expandModal");
+  if (!document.fullscreenElement) {
+    modal.requestFullscreen().catch(() => {});
+  } else {
+    document.exitFullscreen().catch(() => {});
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("expandModal").hidden) {
+    closeExpandView();
+  }
+});
+
+// -- sightings ------------------------------------------------------------
+
+async function loadPresent() {
+  const grid = $("presentGrid");
+  try {
+    const { people, unrecognised } = await api("/api/present?minutes=" + $("fWindow").value);
+    $("presentNote").textContent = [
+      people.length ? `${people.length} ${people.length === 1 ? "person" : "people"}` : "",
+      unrecognised ? `${unrecognised.count} unrecognised` : "",
+    ].filter(Boolean).join(" · ");
+    if (!people.length && !unrecognised) {
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nobody just now</b>
+        No one has been seen in this window.</div>`;
+      return;
+    }
+    const unknownCard = unrecognised ? `
+      <div class="card" style="border-color:var(--warn-solid)">
+        ${unrecognised.image
+          ? `<img class="avatar" loading="lazy" alt="An unrecognised face" src="${unrecognised.image}">`
+          : `<div class="avatar"></div>`}
+        <div class="body">
+          <div class="row">
+            <div class="title">${unrecognised.count} unrecognised</div>
+          </div>
+          <div class="meta">faces the gallery could not place</div>
+          <div class="meta">last ${when(unrecognised.last)}</div>
+          <button class="action" id="reviewUnknown" style="margin-top:9px;width:100%">Review them</button>
+        </div>
+      </div>` : "";
+    grid.innerHTML = unknownCard + people.map((person) => {
+      const label = { named: "known", stranger: "repeat", unknown: "unrecognised" }[person.group];
+      const nearly = person.candidate && person.group !== "named"
+        ? `<div class="meta">nearly ${person.candidate}</div>` : "";
+      return `
+        <div class="card">
+          ${person.image
+            ? `<img class="avatar" loading="lazy" alt="${person.name}" src="${person.image}">`
+            : `<div class="avatar" style="display:grid;place-items:center;color:var(--ink-3);font-size:12px">no crop</div>`}
+          <div class="body">
+            <div class="row">
+              <div class="title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${person.name}</div>
+              <span class="tag ${person.group}" style="margin-left:auto">${label}</span>
+            </div>
+            <div class="meta">last seen ${when(person.last)}</div>
+            <div class="meta">${person.count}&times; · ${person.cameras.join(", ")}</div>
+            ${nearly}
+          </div>
+        </div>`;
+    }).join("");
+  } catch (error) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Could not load</b>
+      ${error.message}</div>`;
+  }
+}
+
+// The Sightings tab is answering "who is here", which changes while somebody is
+// looking at it. Without this it only ever showed whatever was true at the
+// moment the tab was clicked.
+const SIGHTINGS_REFRESH_MS = 10000;
+let sightingsTimer = null;
+
+function sightingsStop() {
+  if (sightingsTimer) clearInterval(sightingsTimer);
+  sightingsTimer = null;
+}
+
+function sightingsStart() {
+  sightingsStop();
+  sightingsTimer = setInterval(() => {
+    if (document.hidden || $("panel-sightings").hidden) return;
+    loadPresent();
+    loadEvents();
+  }, SIGHTINGS_REFRESH_MS);
+}
+
+async function loadEvents() {
+  const parameters = new URLSearchParams({
+    kind: $("fKind").value,
+    camera: $("fCamera").value,
+    days: $("fDays").value,
+    q: $("fQuery").value.trim(),
+    limit: "240",
+  });
+  const grid = $("shotGrid");
+  try {
+    const { events } = await api("/api/events?" + parameters);
+    if (!events.length) {
+      grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nothing here</b>
+        No sightings match these filters.</div>`;
+      return;
+    }
+    grid.innerHTML = events.map(renderShot).join("");
+  } catch (error) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Could not load sightings</b>
+      ${error.message}</div>`;
+  }
+}
+
+function renderShot(event) {
+  const label = { named: "known", stranger: "repeat", unknown: "unrecognised" }[event.group];
+  // A repeat sighting saves no crop of its own, so the picture is this
+  // person's most recent stored one. Say so on hover rather than implying it
+  // was taken at the moment printed underneath.
+  const borrowed = event.borrowed
+    ? ` title="most recent crop of ${event.name}, not this exact sighting"` : "";
+  const image = event.image
+    ? `<img class="shot" loading="lazy" alt="Sighting of ${event.name}" src="${event.image}"${borrowed}>`
+    : `<div class="shot" style="display:grid;place-items:center;color:var(--ink-3);font-size:12px">no crop</div>`;
+  const nearly = event.candidate && event.group !== "named"
+    ? `<div class="meta" title="closest match in the gallery">nearly ${event.candidate}</div>` : "";
+  const actions = event.reviewed
+    ? `<span class="tag done">${event.reviewed}</span>`
+    : `<button class="action" data-name="${event.id}">Name…</button>
+       <button class="action" data-dismiss="${event.id}" title="Not worth reviewing">Dismiss</button>`;
+  return `
+    <div class="card" data-event="${event.id}">
+      ${image}
+      <div class="body">
+        <div class="row">
+          <div class="title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${event.name}</div>
+          <span class="tag ${event.group}" style="margin-left:auto">${label}</span>
+        </div>
+        <div class="meta">${when(event.ts)} · ${event.camera}</div>
+        ${nearly}
+        <div class="row" style="margin-top:10px;gap:6px">${actions}</div>
+      </div>
+    </div>`;
+}
+
+$("shotGrid").addEventListener("click", async (click) => {
+  const nameButton = click.target.closest("[data-name]");
+  const dismissButton = click.target.closest("[data-dismiss]");
+  try {
+    if (nameButton) {
+      const chosen = await askForName();
+      if (!chosen) return;
+      const result = await postJSON("/api/events/name",
+        { id: Number(nameButton.dataset.name), name: chosen });
+      toast(`Saved as ${result.named} — ${result.note}`);
+      await Promise.all([loadEvents(), loadPresent(), loadPeople()]);
+    } else if (dismissButton) {
+      await postJSON("/api/events/dismiss", { id: Number(dismissButton.dataset.dismiss) });
+      toast("Dismissed");
+      loadEvents();
+    }
+  } catch (error) {
+    toast(error.message);
+  }
+});
+
+function askForName() {
+  return new Promise((resolve) => {
+    const dialog = $("nameDialog");
+    const input = $("nameInput");
+    input.value = "";
+    $("peopleList").innerHTML = state.people
+      .map((person) => `<option value="${person.name}">`).join("");
+    dialog.showModal();
+    dialog.addEventListener("close", () => {
+      resolve(dialog.returnValue === "ok" ? input.value.trim() : null);
+    }, { once: true });
+  });
+}
+
+["fKind", "fCamera", "fDays"].forEach((id) => $(id).addEventListener("change", loadEvents));
+$("fWindow").addEventListener("change", loadPresent);
+$("presentGrid").addEventListener("click", (click) => {
+  if (!click.target.closest("#reviewUnknown")) return;
+  $("fKind").value = "unknown";
+  $("fDays").value = "1";
+  loadEvents();
+  $("shotGrid").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+$("fQuery").addEventListener("input", () => {
+  clearTimeout(window._searchTimer);
+  window._searchTimer = setTimeout(loadEvents, 250);
+});
+$("refreshEvents").addEventListener("click", () => { loadPresent(); loadEvents(); });
+
+// -- people ---------------------------------------------------------------
+
+async function loadPeople() {
+  const { people } = await api("/api/people");
+  state.people = people;
+  drawPeople();
+}
+
+function drawPeople() {
+  const grid = $("folkGrid");
+  if (!state.people.length) {
+    grid.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>Nobody enrolled yet</b>
+      Name a sighting on the Sightings tab to add the first person.</div>`;
+    return;
+  }
+  grid.innerHTML = state.people.map((person) => `
+    <div class="card">
+      ${person.image
+        ? `<img class="avatar" alt="${person.name}" src="${person.image}">`
+        : `<div class="avatar"></div>`}
+      <div class="body">
+        <div class="title" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${person.name}</div>
+        <div class="meta">${person.samples} photo${person.samples === 1 ? "" : "s"}</div>
+        <button class="action danger" data-forget="${person.name}" style="margin-top:10px;width:100%">Remove</button>
+      </div>
+    </div>`).join("");
+}
+
+$("folkGrid").addEventListener("click", async (click) => {
+  const button = click.target.closest("[data-forget]");
+  if (!button) return;
+  const name = button.dataset.forget;
+  if (!confirm(`Remove ${name} and all their enrolled photos? This cannot be undone.`)) return;
+  try {
+    await postJSON("/api/people/delete", { name });
+    toast(`${name} removed`);
+    loadPeople();
+  } catch (error) { toast(error.message); }
+});
+
+// -- settings -------------------------------------------------------------
+
+function fillSettings(settings) {
+  state.settings = settings;
+  $("sSite").value = settings["site.name"] || "";
+  $("sUrl").value = settings["s2t.url"] || "";
+  $("sDeviceId").value = settings["s2t.device_id"] || "";
+  $("sKey").value = settings["s2t.api_key"] || "";
+  $("sBatch").value = settings["s2t.batch_size"] || "200";
+  $("sInterval").value = settings["s2t.interval_seconds"] || "60";
+  $("sEnabled").checked = settings["s2t.enabled"] === "1";
+  $("sLevel2").checked = settings["s2t.level2_authorized"] === "1";
+  $("sGoods").checked = settings["s2t.sync_goods"] !== "0";
+  $("sVisitors").checked = settings["s2t.sync_visitors"] !== "0";
+  $("sAttendance").checked = settings["s2t.sync_attendance"] === "1";
+  $("siteName").textContent = settings["site.name"] ? "· " + settings["site.name"] : "";
+  $("vEnabled").checked = settings["site.unique_visitor_tracking"] === "1";
+  $("vOpen").value = settings["site.open_time"] || "09:00";
+  $("vClose").value = settings["site.close_time"] || "21:00";
+}
+
+function drawVisitorTracking(tracking) {
+  state.visitorTracking = tracking;
+  const live = $("visitorLive");
+  const recentBox = $("visitorRecent");
+  if (!tracking || !tracking.enabled) {
+    live.innerHTML = "";
+    recentBox.innerHTML = "";
+    return;
+  }
+  live.innerHTML = `<div class="chip">unique visitors today <b>${tracking.today}</b></div>
+    <span class="meta">so far since ${tracking.open_time}; final for today once ${tracking.close_time} passes</span>`;
+  if (!tracking.recent.length) {
+    recentBox.innerHTML = `<p class="hint" style="margin:0">No day has closed out yet.</p>`;
+    return;
+  }
+  recentBox.innerHTML = `<table style="min-width:0"><thead><tr>
+      <th>Date</th><th>Unique visitors</th></tr></thead><tbody>${
+    tracking.recent.map((row) =>
+      `<tr><td>${row.date}</td><td class="meta">${row.unique_visitors}</td></tr>`).join("")
+  }</tbody></table>`;
+}
+
+$("saveVisitorTracking").addEventListener("click", async () => {
+  const result = $("visitorResult");
+  try {
+    await postJSON("/api/settings", { settings: {
+      "site.unique_visitor_tracking": $("vEnabled").checked ? "1" : "0",
+      "site.open_time": $("vOpen").value.trim() || "09:00",
+      "site.close_time": $("vClose").value.trim() || "21:00",
+    }});
+    drawVisitorTracking(await api("/api/visitor-tracking"));
+    result.textContent = "saved";
+    result.className = "result ok";
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "result bad";
+  }
+});
+
+$("saveSettings").addEventListener("click", async () => {
+  const result = $("settingsResult");
+  try {
+    const { settings } = await postJSON("/api/settings", { settings: {
+      "site.name": $("sSite").value.trim(),
+      "s2t.url": $("sUrl").value.trim(),
+      "s2t.device_id": $("sDeviceId").value.trim(),
+      "s2t.api_key": $("sKey").value,
+      "s2t.batch_size": $("sBatch").value,
+      "s2t.interval_seconds": $("sInterval").value,
+      "s2t.enabled": $("sEnabled").checked ? "1" : "0",
+      "s2t.level2_authorized": $("sLevel2").checked ? "1" : "0",
+      "s2t.sync_goods": $("sGoods").checked ? "1" : "0",
+      "s2t.sync_visitors": $("sVisitors").checked ? "1" : "0",
+      "s2t.sync_attendance": $("sAttendance").checked ? "1" : "0",
+    }});
+    fillSettings(settings);
+    result.textContent = "saved";
+    result.className = "result ok";
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "result bad";
+  }
+});
+
+// -- S2T sync agent --------------------------------------------------------
+
+async function drawS2tStatus() {
+  const line = $("s2tStatusLine");
+  const toggle = $("s2tToggle");
+  const logBox = $("s2tLog");
+  try {
+    const status = await api("/api/s2t/status");
+    if (status.running) {
+      line.innerHTML = `<span class="dot on"></span>running since ${when(status.since)}`;
+      toggle.textContent = "Stop";
+      toggle.dataset.action = "stop";
+      logBox.hidden = true;
+    } else {
+      line.innerHTML = `<span class="dot off"></span>not running`;
+      toggle.textContent = "Start";
+      toggle.dataset.action = "start";
+      if (status.tail) {
+        logBox.hidden = false;
+        logBox.textContent = escapeHTML(status.tail);
+      } else {
+        logBox.hidden = true;
+      }
+    }
+  } catch (error) {
+    line.textContent = "could not check status";
+  }
+}
+
+$("s2tToggle").addEventListener("click", async () => {
+  const button = $("s2tToggle");
+  const action = button.dataset.action || "start";
+  button.disabled = true;
+  try {
+    const result = await postJSON(`/api/s2t/${action}`, {});
+    if (action === "start" && result.started === false) {
+      toast(result.error || "could not start");
+    } else {
+      toast(action === "start" ? "Sync agent started" : "Sync agent stopped");
+    }
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    drawS2tStatus();
+  }
+});
+
+function cameraForm() {
+  return {
+    slot: $("cSlot").value.trim(),
+    label: $("cLabel").value.trim() || $("cSlot").value.trim(),
+    role: $("cRole").value,
+    counting_line: $("cCountingLine").value,
+    scheme: $("cScheme").value,
+    mac: $("cMac").value.trim(),
+    host: $("cHost").value.trim(),
+    port: Number($("cPort").value) || 554,
+    username: $("cUser").value.trim(),
+    secret: $("cSecret").value,
+    path: $("cPath").value.trim(),
+    s2t_camera_id: $("cS2tId").value.trim(),
+    body_reid: $("cBodyReid").checked,
+    enabled: $("cEnabled").checked,
+    editing: state.editing,
+  };
+}
+
+function formatCountingLine(val) {
+  if (val === "horizontal") return "Horizontal (Top → Bottom IN)";
+  if (val === "horizontal_flip") return "Horizontal (Bottom → Top IN)";
+  if (val === "vertical_flip") return "Vertical (Right → Left IN)";
+  return "Vertical (Left → Right IN)";
+}
+
+function updateBodyReidVisibility() {
+  // Body re-id is a face-pipeline feature -- a counting camera has no faces
+  // to fail to match, so the toggle has nothing to do there.
+  const isFace = $("cRole").value !== "count";
+  $("bodyReidRow").hidden = !isFace;
+  $("bodyReidHint").hidden = !isFace;
+  $("cLineWrap").hidden = isFace;
+}
+
+function loadCameraIntoForm(camera) {
+  state.editing = camera ? camera.slot : null;
+  $("cSlot").value = camera ? camera.slot : "";
+  $("cLabel").value = camera ? camera.label : "";
+  $("cRole").value = camera ? camera.role : "face";
+  $("cCountingLine").value = camera && camera.counting_line ? camera.counting_line : "vertical";
+  $("cScheme").value = camera ? camera.scheme : "rtsps";
+  $("cMac").value = camera ? camera.mac : "";
+  $("cHost").value = camera ? camera.host : "";
+  $("cPort").value = camera ? camera.port : 554;
+  $("cUser").value = camera ? camera.username : "";
+  $("cSecret").value = camera ? camera.secret : "";
+  $("cPath").value = camera ? camera.path : "/video/live?channel=1&subtype={subtype}";
+  $("cS2tId").value = camera ? camera.s2t_camera_id : "";
+  $("cBodyReid").checked = camera ? camera.body_reid : false;
+  $("cEnabled").checked = camera ? camera.enabled : true;
+  $("camResult").textContent = "";
+  $("saveCam").textContent = camera ? "Update camera" : "Save camera";
+  updateBodyReidVisibility();
+  $("fragHint").textContent = "";
+  if (camera) loadFragmentationHint(camera.slot);
+}
+
+async function loadFragmentationHint(slot) {
+  try {
+    const { cameras } = await api("/api/fragmentation?days=7");
+    const row = cameras.find((c) => c.camera === slot);
+    const hint = $("fragHint");
+    if (!row) { hint.textContent = "no stranger sightings yet on this camera"; return; }
+    const frag = row.single_sighting_fraction;
+    const flag = frag >= 0.6 ? " — looks fragmented" : "";
+    hint.textContent =
+      `${row.distinct_ids} stranger ids, ${row.sightings_per_id}× seen on average${flag}`;
+    hint.style.color = frag >= 0.6 ? "var(--warn-solid)" : "var(--ink-3)";
+  } catch { /* diagnostic only -- the form still works without it */ }
+}
+
+function drawCameraList() {
+  const list = $("camList");
+  if (!state.cameras.length) {
+    list.innerHTML = `<div class="empty" style="grid-column:1/-1"><b>No cameras configured</b>
+      Fill in the form below to add the first one.</div>`;
+    return;
+  }
+  list.innerHTML = state.cameras.map((camera) => `
+    <div class="card"><div class="body">
+      <div class="row">
+        <div class="title">${camera.label}</div>
+        <span class="tag ${camera.enabled ? camera.role : "off"}" style="margin-left:auto">${
+          camera.enabled ? (camera.role === "count" ? "counting" : "faces") : "disabled"}</span>
+      </div>
+      <div class="meta">${camera.slot} · ${camera.scheme}://${
+        camera.resolved_ip || camera.host || "address unknown"}:${camera.port}</div>
+      <div class="meta">${camera.mac
+        ? (camera.resolved_ip ? `${camera.mac} — found` : `${camera.mac} — not on the network`)
+        : "fixed address"}</div>
+      ${camera.role === "count" ? `<div class="meta">Counting line: ${formatCountingLine(camera.counting_line)}</div>` : ""}
+      <div class="meta">${camera.s2t_camera_id
+        ? `Stock2Track: ${camera.s2t_camera_id}`
+        : `Stock2Track: not registered — excluded from sync`}</div>
+      <div class="meta">${camera.onvif_serial
+        ? `ONVIF: ${camera.onvif_manufacturer || ""} ${camera.onvif_model || ""} — serial ${camera.onvif_serial}`.trim()
+        : "ONVIF: not fetched yet — starts this camera once to read it"}</div>
+      <div class="row" style="margin-top:11px;gap:6px">
+        <button class="action" data-edit="${camera.slot}">Edit</button>
+        <button class="action danger" data-drop="${camera.slot}">Delete</button>
+      </div>
+    </div></div>`).join("");
+}
+
+$("camList").addEventListener("click", async (click) => {
+  const edit = click.target.closest("[data-edit]");
+  const drop = click.target.closest("[data-drop]");
+  if (edit) {
+    loadCameraIntoForm(state.cameras.find((camera) => camera.slot === edit.dataset.edit));
+    $("cSlot").scrollIntoView({ behavior: "smooth", block: "center" });
+  } else if (drop) {
+    if (!confirm(`Delete camera "${drop.dataset.drop}"?`)) return;
+    try {
+      await postJSON("/api/cameras/delete", { slot: drop.dataset.drop });
+      toast("Camera deleted");
+      await refreshCameras();
+    } catch (error) { toast(error.message); }
+  }
+});
+
+$("saveCam").addEventListener("click", async () => {
+  const result = $("camResult");
+  if (!$("cSlot").value.trim()) {
+    result.textContent = "an id is required";
+    result.className = "result bad";
+    return;
+  }
+  try {
+    await postJSON("/api/cameras", cameraForm());
+    await refreshCameras();
+    loadCameraIntoForm(null);
+    toast("Camera saved");
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "result bad";
+  }
+});
+
+$("testCam").addEventListener("click", async () => {
+  const result = $("camResult");
+  const button = $("testCam");
+  button.disabled = true;
+  result.textContent = "connecting…";
+  result.className = "result";
+  try {
+    const answer = await postJSON("/api/cameras/test", cameraForm());
+    if (answer.ok) {
+      result.textContent = `${answer.width}×${answer.height} in ${answer.took_ms} ms`;
+      result.className = "result ok";
+    } else {
+      result.textContent = answer.error;
+      result.className = "result bad";
+    }
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "result bad";
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("findCam").addEventListener("click", async () => {
+  const result = $("camResult");
+  const button = $("findCam");
+  if (!$("cMac").value.trim()) {
+    result.textContent = "enter the MAC address first";
+    result.className = "result bad";
+    return;
+  }
+  button.disabled = true;
+  result.textContent = "checking the network…";
+  result.className = "result";
+  try {
+    // First try the ARP cache, which is instant. Only sweep the subnet if that
+    // misses -- it pings 254 addresses and takes seconds.
+    let answer = await postJSON("/api/cameras/resolve", cameraForm());
+    if (!answer.ip) {
+      result.textContent = "not in the address cache — sweeping the network, ~20s…";
+      answer = await postJSON("/api/cameras/resolve", { ...cameraForm(), scan: true });
+    }
+    if (answer.ip) {
+      result.textContent = `found at ${answer.ip}`;
+      result.className = "result ok";
+    } else {
+      result.textContent = "not found — is the camera powered on and on this network?";
+      result.className = "result bad";
+    }
+  } catch (error) {
+    result.textContent = error.message;
+    result.className = "result bad";
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("importEnv").addEventListener("click", async () => {
+  try {
+    const { imported } = await postJSON("/api/cameras/import-env", {});
+    if (!imported.length) { toast("No CAMERA_* blocks found in .env"); return; }
+    await refreshCameras();
+    toast(`Imported ${imported.join(", ")}`);
+  } catch (error) { toast(error.message); }
+});
+
+$("clearCam").addEventListener("click", () => loadCameraIntoForm(null));
+$("cRole").addEventListener("change", updateBodyReidVisibility);
+// The blank add-camera form is shown before any camera is loaded into it, so
+// it needs the same role-dependent fields set once up front.
+updateBodyReidVisibility();
+
+async function refreshCameras() {
+  const { cameras } = await api("/api/cameras");
+  state.cameras = cameras;
+  drawCameraList();
+  drawCameras();
+  const select = $("fCamera");
+  const chosen = select.value;
+  select.innerHTML = `<option value="">All cameras</option>` +
+    cameras.map((camera) => `<option value="${camera.slot}">${camera.label}</option>`).join("");
+  select.value = chosen;
+}
+
+// -- boot -----------------------------------------------------------------
+
+async function boot() {
+  try {
+    const data = await api("/api/bootstrap");
+    state.cameras = data.cameras;
+    state.people = data.people;
+    state.visitorTracking = data.visitor_tracking;
+    drawChips(data.summary);
+    fillSettings(data.settings);
+    drawVisitorTracking(data.visitor_tracking);
+    drawS2tStatus();
+    drawCameraList();
+    drawCameras();
+    drawPeople();
+    const select = $("fCamera");
+    select.innerHTML = `<option value="">All cameras</option>` +
+      data.cameras.map((camera) => `<option value="${camera.slot}">${camera.label}</option>`).join("");
+  } catch (error) {
+    toast("Could not reach the console API: " + error.message);
+  }
+}
+
+boot();
+setInterval(async () => {
+  try {
+    if (state.visitorTracking && state.visitorTracking.enabled) {
+      state.visitorTracking = await api("/api/visitor-tracking");
+      if (!$("panel-settings").hidden) drawVisitorTracking(state.visitorTracking);
+    }
+    if (!$("panel-settings").hidden) drawS2tStatus();
+    drawChips(await api("/api/summary"));
+  } catch { /* the page stays as it was */ }
+  // Service state changes without anyone pressing anything -- a camera drops,
+  // credentials go stale, the process dies -- so the Live tab polls for it.
+  // Redrawing while a tab is hidden would also restart every MJPEG stream.
+  if (!document.getElementById("panel-live").hidden) {
+    try {
+      const { services } = await api("/api/services");
+      const changed = state.cameras.some(
+        (camera) => (camera.service || {}).running !== (services[camera.slot] || {}).running);
+      if (changed) await refreshCameras();
+    } catch { /* leave it as it was */ }
+  }
+}, 15000);
+</script>

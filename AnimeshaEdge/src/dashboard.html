@@ -1,0 +1,962 @@
+<title>Who Was Here</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+  :root {
+    --ground:      #F1F2F7;
+    --surface:     #FFFFFF;
+    --surface-2:   #F7F8FC;
+    --line:        #E0E2EC;
+    --line-strong: #C9CCDB;
+    --ink:         #14161E;
+    --ink-2:       #4E5468;
+    --ink-3:       #7C8296;
+    --accent:      #4A4FD1;
+    --accent-soft: #E7E8FB;
+    --ok-solid:    #177951;
+    --warn-solid:  #A06611;
+    --unknown-solid: #6E7691;
+    --shadow:      0 1px 2px rgba(20, 22, 30, .06), 0 8px 24px -12px rgba(20, 22, 30, .18);
+    --radius:      10px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:      #0D0F15;
+      --surface:     #151821;
+      --surface-2:   #1B1F2A;
+      --line:        #262B37;
+      --line-strong: #39404F;
+      --ink:         #E9EBF2;
+      --ink-2:       #A6AEC2;
+      --ink-3:       #7A8298;
+      --accent:      #8E92FF;
+      --accent-soft: #23264A;
+      --ok-solid:    #3FCE8B;
+      --warn-solid:  #DFA346;
+      --unknown-solid: #7F89A4;
+      --shadow:      0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.7);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --ground:      #0D0F15;
+    --surface:     #151821;
+    --surface-2:   #1B1F2A;
+    --line:        #262B37;
+    --line-strong: #39404F;
+    --ink:         #E9EBF2;
+    --ink-2:       #A6AEC2;
+    --ink-3:       #7A8298;
+    --accent:      #8E92FF;
+    --accent-soft: #23264A;
+    --ok-solid:    #3FCE8B;
+    --warn-solid:  #DFA346;
+    --unknown-solid: #7F89A4;
+    --shadow:      0 1px 2px rgba(0,0,0,.4), 0 10px 30px -14px rgba(0,0,0,.7);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--ground);
+    color: var(--ink);
+    font-family: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding-inline: 20px; padding-block: 0 56px; }
+
+  .mono { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .eyebrow {
+    font-size: 11px; font-weight: 600; letter-spacing: .09em; text-transform: uppercase;
+    color: var(--ink-3); margin: 0;
+  }
+
+  /* ---------- status bar ---------- */
+  header.bar {
+    position: sticky; top: 0; z-index: 10;
+    background: color-mix(in srgb, var(--ground) 88%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--line);
+  }
+  .bar-inner {
+    max-width: 1080px; margin: 0 auto; padding-inline: 20px; padding-block: 14px;
+    display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: baseline; justify-content: space-between;
+  }
+  .ident { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 19px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+  .feed-state { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--ink-2); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--unknown-solid); flex: none; }
+  .dot.on { background: var(--ok-solid); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok-solid) 20%, transparent); }
+  @media (prefers-reduced-motion: no-preference) {
+    .dot.on { animation: pulse 2.4s ease-in-out infinite; }
+  }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--ok-solid) 6%, transparent); } }
+
+  .windows { display: flex; gap: 2px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px; }
+  .windows button {
+    font: 500 12px/1 "IBM Plex Mono", monospace;
+    color: var(--ink-2); background: none; border: 0; border-radius: 6px;
+    padding: 7px 11px; cursor: pointer;
+  }
+  .windows button:hover { color: var(--ink); }
+  .windows button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+  .windows button:focus-visible, .theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- section scaffolding ---------- */
+  section { margin-top: 34px; }
+  .sec-head { display: flex; align-items: baseline; gap: 12px; justify-content: space-between; margin-bottom: 12px; }
+  .sec-note { font-size: 12px; color: var(--ink-3); }
+
+  /* ---------- counting (entries / exits) ---------- */
+  .count-card { display: flex; gap: 22px; align-items: stretch; }
+  .count-tiles { display: flex; gap: 10px; flex: 0 0 auto; }
+  .count-tile {
+    min-width: 92px; padding: 12px 14px; border-radius: 8px;
+    background: var(--surface-2); display: flex; flex-direction: column; justify-content: center;
+  }
+  .count-tile .n { font-size: 28px; font-weight: 600; line-height: 1; }
+  .count-tile .k { font-size: 11px; color: var(--ink-3); margin-top: 6px; letter-spacing: .04em; }
+  .count-tile.in  .n { color: var(--ok-solid); }
+  .count-tile.out .n { color: var(--warn-solid); }
+  .count-chart { flex: 1; display: flex; align-items: flex-end; gap: 5px; min-width: 0; height: 84px; }
+  .count-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px;
+               min-width: 0; height: 100%; justify-content: flex-end; }
+  .count-pair { width: 100%; max-width: 26px; height: 64px; display: flex; align-items: flex-end;
+                gap: 2px; justify-content: center; }
+  .count-bar { flex: 1; min-width: 3px; border-radius: 2px 2px 0 0; }
+  .count-bar.in  { background: var(--ok-solid); }
+  .count-bar.out { background: var(--warn-solid); opacity: .75; }
+  .count-hint { margin-top: 10px; font-size: 12px; color: var(--ink-3); }
+  .count-flag { color: var(--warn-solid); }
+  @media (max-width: 640px) {
+    .count-card { flex-direction: column; }
+    .count-tiles { justify-content: space-between; }
+    .count-tile { flex: 1; min-width: 0; }
+  }
+
+  /* ---------- footfall ---------- */
+  .footfall-card {
+    display: flex; gap: 22px; align-items: stretch;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px; box-shadow: var(--shadow);
+  }
+  .footfall-today {
+    display: flex; flex-direction: column; justify-content: center;
+    min-width: 92px; border-right: 1px solid var(--line); padding-right: 22px; flex: none;
+  }
+  .footfall-num { font-size: 32px; font-weight: 600; line-height: 1; }
+  .footfall-label { font-size: 12px; color: var(--ink-3); margin-top: 6px; }
+  .footfall-chart { flex: 1; display: flex; align-items: flex-end; gap: 5px; min-width: 0; height: 84px; }
+  .footfall-bar-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; min-width: 0; height: 100%; justify-content: flex-end; }
+  .footfall-bar { width: 100%; max-width: 24px; height: 64px; position: relative; }
+  .footfall-bar-fill {
+    position: absolute; left: 0; right: 0; bottom: 0; min-height: 2px;
+    background: var(--accent); border-radius: 3px 3px 1px 1px;
+  }
+  .footfall-bar-fill.today { background: var(--ok-solid); }
+  .footfall-day-label { font-size: 10px; color: var(--ink-3); white-space: nowrap; }
+  .footfall-hint { margin-top: 10px; font-size: 12px; color: var(--ink-3); }
+  @media (max-width: 640px) {
+    .footfall-card { flex-direction: column; }
+    .footfall-today {
+      border-right: 0; border-bottom: 1px solid var(--line);
+      padding-right: 0; padding-bottom: 14px; flex-direction: row;
+      justify-content: space-between; align-items: baseline;
+    }
+  }
+
+  /* ---------- visible now ---------- */
+  .now-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  .person {
+    display: flex; align-items: center; gap: 12px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 10px 16px 10px 10px; min-width: 210px;
+  }
+  .person.present { border-color: color-mix(in srgb, var(--ok-solid) 45%, var(--line)); }
+  .avatar {
+    width: 40px; height: 40px; border-radius: 8px; flex: none; object-fit: cover;
+    background: var(--accent-soft); color: var(--accent);
+    display: grid; place-items: center; font-weight: 600; font-size: 15px;
+    border: 1px solid var(--line);
+  }
+  .avatar.stranger { background: var(--surface-2); color: var(--ink-3); }
+  .person-name { font-weight: 600; font-size: 14px; }
+  .person-meta { font-size: 12px; color: var(--ink-3); }
+
+  /* ---------- presence timeline ---------- */
+  .timeline { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px 12px; box-shadow: var(--shadow); }
+  .lane { display: grid; grid-template-columns: 130px 1fr; gap: 14px; align-items: center; padding: 7px 0; }
+  .lane + .lane { border-top: 1px solid var(--line); }
+  .lane-name { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lane-name.stranger { color: var(--ink-3); }
+  .track { position: relative; height: 26px; background: var(--surface-2); border-radius: 5px; overflow: hidden; }
+  .mark { position: absolute; top: 4px; bottom: 4px; width: 4px; border-radius: 2px; background: var(--accent); transform: translateX(-2px); }
+  .mark.low  { background: var(--warn-solid); }
+  .mark.miss { background: var(--unknown-solid); }
+  .axis { display: flex; justify-content: space-between; margin-top: 8px; padding-left: 144px; font-size: 11px; color: var(--ink-3); }
+
+  /* ---------- people table ---------- */
+  /* ---------- pagination ---------- */
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; font-size: 12px; color: var(--ink-3); }
+  .pager-right { display: flex; align-items: center; gap: 10px; }
+  .pager button {
+    background: none; border: 1px solid var(--line); color: var(--ink-2); border-radius: 6px;
+    padding: 5px 10px; font: 500 12px/1 "IBM Plex Sans", sans-serif; cursor: pointer;
+  }
+  .pager button:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+  .pager button:disabled { opacity: .4; cursor: default; }
+
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; min-width: 560px; }
+  th {
+    text-align: left; font-size: 11px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--ink-3); padding: 0 12px 8px 0; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  td { padding: 11px 12px 11px 0; border-bottom: 1px solid var(--line); font-size: 14px; vertical-align: middle; }
+  tbody tr:last-child td { border-bottom: 0; }
+  .ev-hint { color: var(--ink-3); font-size: 12px; font-style: italic; margin-left: 6px; white-space: nowrap; }
+  .name-cell { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+  .chip {
+    font: 500 11px/1 "IBM Plex Sans", sans-serif; padding: 4px 8px; border-radius: 999px;
+    background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--line); white-space: nowrap;
+  }
+  .chip.here { background: color-mix(in srgb, var(--ok-solid) 12%, transparent); color: var(--ok-solid); border-color: color-mix(in srgb, var(--ok-solid) 35%, transparent); }
+
+  /* score bar with the match threshold marked on it */
+  .score { position: relative; height: 8px; background: var(--surface-2); border-radius: 999px; min-width: 96px; border: 1px solid var(--line); }
+  .score-fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: var(--ok-solid); }
+  .score-fill.low { background: var(--warn-solid); }
+  .score-fill.miss { background: var(--unknown-solid); }
+  .score-thresh { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink-3); border-radius: 1px; }
+  .score-wrap { display: flex; align-items: center; gap: 10px; }
+  .score-num { font-size: 13px; min-width: 38px; }
+
+  /* ---------- event feed ---------- */
+  .feed { display: flex; flex-direction: column; gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .ev { display: grid; grid-template-columns: 92px 1fr auto; gap: 14px; align-items: center; background: var(--surface); padding: 11px 16px; }
+  .ev-time { font-size: 12px; color: var(--ink-3); }
+  .ev-who { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .ev-name { font-weight: 500; font-size: 14px; }
+  .ev-name.stranger { color: var(--ink-2); font-weight: 400; }
+  .ev-thumb { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; border: 1px solid var(--line); }
+
+  /* ---------- empty + footer ---------- */
+  .empty {
+    background: var(--surface); border: 1px dashed var(--line-strong); border-radius: var(--radius);
+    padding: 30px 24px; text-align: center; color: var(--ink-2);
+  }
+  .empty code, .hint code {
+    font-family: "IBM Plex Mono", monospace; font-size: 13px;
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px;
+  }
+  .hint { margin-top: 12px; font-size: 13px; color: var(--ink-2); }
+  footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12px; color: var(--ink-3); display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: space-between; }
+  .theme { background: none; border: 1px solid var(--line); color: var(--ink-3); border-radius: 6px; padding: 4px 9px; font: 500 11px/1 "IBM Plex Sans", sans-serif; cursor: pointer; }
+
+  @media (max-width: 640px) {
+    .lane { grid-template-columns: 88px 1fr; gap: 10px; }
+    .axis { padding-left: 98px; }
+    .ev { grid-template-columns: 74px 1fr; }
+    .ev > .score-wrap { grid-column: 1 / -1; }
+    .pager { flex-wrap: wrap; gap: 8px 12px; }
+  }
+</style>
+
+<header class="bar">
+  <div class="bar-inner">
+    <div class="ident">
+      <h1>Who Was Here</h1>
+      <span class="feed-state"><span class="dot" id="dot"></span><span id="feedState">connecting</span></span>
+      <span class="mono" style="font-size:12px;color:var(--ink-3)" id="cameraId">—</span>
+    </div>
+    <nav class="windows" id="windows" aria-label="Time window">
+      <button type="button" data-min="5">5m</button>
+      <button type="button" data-min="15">15m</button>
+      <button type="button" data-min="60">1h</button>
+      <button type="button" data-min="1440">24h</button>
+    </nav>
+  </div>
+</header>
+
+<div class="wrap">
+  <section id="countingSection" hidden>
+    <div class="sec-head">
+      <p class="eyebrow">People in and out</p>
+      <span class="sec-note" id="countingNote"></span>
+    </div>
+    <div class="count-card">
+      <div class="count-tiles">
+        <div class="count-tile in"><div class="n mono" id="countIn">—</div><div class="k">IN TODAY</div></div>
+        <div class="count-tile out"><div class="n mono" id="countOut">—</div><div class="k">OUT TODAY</div></div>
+        <div class="count-tile"><div class="n mono" id="countOcc">—</div><div class="k">INSIDE NOW</div></div>
+        <div class="count-tile" id="countVisitTile" hidden><div class="n mono" id="countVisits">—</div><div class="k">VISITS</div></div>
+        <div class="count-tile" id="countConvTile" hidden><div class="n mono" id="countConv">—</div><div class="k" id="countConvK">CONVERSION</div></div>
+      </div>
+      <div class="count-chart" id="countChart"></div>
+    </div>
+    <div class="count-hint" id="countHint"></div>
+  </section>
+
+  <section id="attendanceSection" hidden>
+    <div class="sec-head">
+      <p class="eyebrow">Worker attendance</p>
+      <span class="sec-note" id="attendanceNote"></span>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th>Day</th><th>Person</th><th>Arrived</th><th>Left</th><th>On site</th></tr></thead>
+        <tbody id="attendanceBody"></tbody>
+      </table>
+    </div>
+    <div class="count-hint" id="attendanceHint"></div>
+  </section>
+
+  <section id="footfallSection">
+    <div class="sec-head">
+      <p class="eyebrow">Footfall</p>
+      <span class="sec-note" id="footfallNote"></span>
+    </div>
+    <div class="footfall-card">
+      <div class="footfall-today">
+        <div class="footfall-num mono" id="footfallToday">—</div>
+        <div class="footfall-label">distinct people today</div>
+      </div>
+      <div class="footfall-chart" id="footfallChart"></div>
+    </div>
+    <div class="footfall-hint" id="footfallHint"></div>
+  </section>
+
+  <section id="nowSection">
+    <div class="sec-head">
+      <p class="eyebrow">Visible now</p>
+      <span class="sec-note" id="nowNote"></span>
+    </div>
+    <div class="now-row" id="nowRow"></div>
+  </section>
+
+  <section id="timelineSection">
+    <div class="sec-head">
+      <p class="eyebrow">Presence</p>
+      <span class="sec-note" id="timelineNote"></span>
+    </div>
+    <div class="timeline">
+      <div id="lanes"></div>
+      <div class="axis"><span id="axisStart"></span><span id="axisEnd"></span></div>
+    </div>
+  </section>
+
+  <section id="peopleSection">
+    <div class="sec-head">
+      <p class="eyebrow">Everyone seen</p>
+      <span class="sec-note">Every distinct person or Unknown-NNN ever logged, not just this window. Score is the best cosine similarity seen. The tick marks the match threshold.</span>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr><th>Person</th><th>Sightings</th><th>First</th><th>Last</th><th>Best score</th></tr>
+        </thead>
+        <tbody id="peopleBody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="peoplePager"></div>
+  </section>
+
+  <section id="feedSection">
+    <div class="sec-head">
+      <p class="eyebrow">Event log</p>
+      <span class="sec-note" id="feedNote"></span>
+    </div>
+    <div class="feed" id="feed"></div>
+    <div class="pager" id="feedPager"></div>
+  </section>
+
+  <footer>
+    <span id="footMeta" class="mono"></span>
+    <span><button type="button" class="theme" id="themeBtn">theme</button></span>
+  </footer>
+</div>
+
+<script>
+/*SNAPSHOT*/
+</script>
+<script>
+(function () {
+  "use strict";
+
+  var state = window.SNAPSHOT || null;
+  var minutes = state ? state.window_minutes : 5;
+  var live = false;
+
+  var PAGE_SIZE = 10;
+  var peoplePage = 1;
+  var eventsPage = 1;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // Shared pager for any list section: clamps `page` into range, renders the
+  // "1–10 of 42" label plus Prev/Next into `containerId`, and returns the
+  // clamped page so the caller slices with the same value it displayed.
+  // Hidden entirely when everything already fits on one page.
+  function renderPager(containerId, page, total, pageSize, onChange) {
+    var el = $(containerId);
+    el.innerHTML = "";
+    var pages = Math.max(1, Math.ceil(total / pageSize));
+    page = Math.min(Math.max(1, page), pages);
+    if (total <= pageSize) return page;
+
+    var start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+    var end = Math.min(total, page * pageSize);
+
+    var label = document.createElement("span");
+    label.className = "mono";
+    label.textContent = start + "–" + end + " of " + total;
+
+    var pageLabel = document.createElement("span");
+    pageLabel.className = "mono";
+    pageLabel.textContent = "page " + page + " of " + pages;
+
+    var prev = document.createElement("button");
+    prev.type = "button"; prev.textContent = "‹ Prev";
+    prev.disabled = page <= 1;
+    prev.addEventListener("click", function () { onChange(page - 1); });
+
+    var next = document.createElement("button");
+    next.type = "button"; next.textContent = "Next ›";
+    next.disabled = page >= pages;
+    next.addEventListener("click", function () { onChange(page + 1); });
+
+    var right = document.createElement("div");
+    right.className = "pager-right";
+    right.appendChild(pageLabel); right.appendChild(prev); right.appendChild(next);
+
+    el.appendChild(label); el.appendChild(right);
+    return page;
+  }
+
+  function hhmmss(iso) { return iso ? iso.slice(11, 19) : "—"; }
+  function hhmm(iso) { return iso ? iso.slice(11, 16) : "—"; }
+  // People's first/last can be from any day now (the list is all-time), so
+  // plain hh:mm:ss alone would misread an old sighting as today's.
+  function dateTime(iso, nowIso) {
+    if (!iso) return "—";
+    var sameDay = nowIso && iso.slice(0, 10) === nowIso.slice(0, 10);
+    return (sameDay ? "" : iso.slice(5, 10) + " ") + hhmmss(iso);
+  }
+  function initials(name) {
+    return name.split(/[\s_-]+/).filter(Boolean).slice(0, 2)
+      .map(function (w) { return w[0].toUpperCase(); }).join("") || "?";
+  }
+  function ago(iso, nowIso) {
+    var secs = Math.max(0, Math.round((new Date(nowIso) - new Date(iso)) / 1000));
+    if (secs < 60) return secs + "s ago";
+    if (secs < 3600) return Math.round(secs / 60) + "m ago";
+    return Math.round(secs / 3600) + "h ago";
+  }
+  // Three bands, because the threshold is what every reading turns on.
+  function band(score, threshold) {
+    if (score >= threshold + 0.15) return "";
+    if (score >= threshold) return "low";
+    return "miss";
+  }
+
+  function avatarEl(person) {
+    if (person.avatar) {
+      var img = document.createElement("img");
+      img.className = "avatar";
+      img.src = person.avatar;
+      img.alt = "";
+      return img;
+    }
+    var div = document.createElement("div");
+    div.className = "avatar" + (person.name === "Unknown" ? " stranger" : "");
+    div.textContent = person.name === "Unknown" ? "?" : initials(person.name);
+    return div;
+  }
+
+  function scoreCell(score, threshold) {
+    var wrap = document.createElement("div");
+    wrap.className = "score-wrap";
+    var num = document.createElement("span");
+    num.className = "mono score-num";
+    num.textContent = score.toFixed(2);
+    var bar = document.createElement("div");
+    bar.className = "score";
+    bar.style.flex = "1";
+    var fill = document.createElement("div");
+    fill.className = "score-fill " + band(score, threshold);
+    fill.style.width = Math.max(2, Math.min(100, score * 100)) + "%";
+    var tick = document.createElement("div");
+    tick.className = "score-thresh";
+    tick.style.left = (threshold * 100) + "%";
+    tick.title = "match threshold " + threshold;
+    bar.appendChild(fill); bar.appendChild(tick);
+    wrap.appendChild(num); wrap.appendChild(bar);
+    return wrap;
+  }
+
+  function renderCounting(s) {
+    var c = s.counting;
+    var section = $("countingSection");
+    // Hidden rather than zeroed when the counting chain has never run: a row
+    // of confident zeroes reads as a quiet day, not as a missing feature.
+    if (!c) { section.hidden = true; return; }
+    section.hidden = false;
+
+    $("countIn").textContent  = c.today.entries;
+    $("countOut").textContent = c.today.exits;
+    $("countOcc").textContent = c.occupancy;
+
+    // Stage 2 and Stage 4 tiles appear only when those stages have run --
+    // a "0 visits" tile beside 84 entries would read as a broken system
+    // rather than as a feature nobody switched on.
+    $("countVisitTile").hidden = !c.today.visits;
+    if (c.today.visits) $("countVisits").textContent = c.today.visits;
+
+    $("countConvTile").hidden = !c.conversion || c.conversion.rate === null;
+    if (c.conversion && c.conversion.rate !== null) {
+      $("countConv").textContent = Math.round(c.conversion.rate * 100) + "%";
+      $("countConvK").textContent = "CONVERSION / " + c.conversion.basis.toUpperCase();
+    }
+
+    var chart = $("countChart");
+    chart.innerHTML = "";
+    var max = 1;
+    c.days.forEach(function (d) { max = Math.max(max, d.entries, d.exits); });
+
+    c.days.forEach(function (d) {
+      var col = document.createElement("div");
+      col.className = "count-col";
+      var pair = document.createElement("div");
+      pair.className = "count-pair";
+      pair.title = d.date + " — " + d.entries + " in, " + d.exits + " out" +
+        (d.residual ? " · " + (d.residual > 0 ? "+" : "") + d.residual + " unclosed" : "") +
+        (d.provisional ? " · " + d.provisional + " provisional" : "");
+      ["in", "out"].forEach(function (kind) {
+        var bar = document.createElement("div");
+        bar.className = "count-bar " + kind;
+        var v = kind === "in" ? d.entries : d.exits;
+        bar.style.height = Math.max(v ? 6 : 2, (v / max) * 100) + "%";
+        pair.appendChild(bar);
+      });
+      var label = document.createElement("div");
+      label.className = "footfall-day-label mono";
+      label.textContent = d.date.slice(5);
+      col.appendChild(pair); col.appendChild(label);
+      chart.appendChild(col);
+    });
+
+    $("countingNote").textContent = "entries and exits per day · last " + c.days.length + " days";
+
+    var hint = "Measured by tracking bodies across a line — no identity involved, so it counts " +
+               "people who never faced a camera.";
+    if (c.today.visits) {
+      var repeats = c.today.entries - c.today.visits;
+      hint += " " + c.today.visits + " distinct visit(s)" +
+              (repeats > 0 ? " — " + repeats + " entr" + (repeats === 1 ? "y was a re-entry" : "ies were re-entries") : "") + ".";
+    }
+    if (c.today.workers) {
+      hint += " Recognised workers are never counted (" + c.today.workers + " entr" +
+              (c.today.workers === 1 ? "y" : "ies") + " left out today) — a worker whose face" +
+              " was never seen is still counted.";
+    }
+    if (c.conversion && c.conversion.rate !== null) {
+      hint += " " + c.conversion.transactions + " till transaction(s) against " +
+              c.conversion.basis + ".";
+    }
+    // Occupancy should close out at zero each day. A standing residual is the
+    // system telling you it is losing crossings; say so rather than let a
+    // steadily climbing "inside now" look like a busy shop.
+    if (Math.abs(c.today.residual) > 0) {
+      hint += " <span class=\"count-flag\">" + Math.abs(c.today.residual) + " crossing(s) unclosed today" +
+              " — this should return to zero at closing.</span>";
+    }
+    if (c.provisional_rate > 0.05) {
+      hint += " <span class=\"count-flag\">" + Math.round(c.provisional_rate * 100) +
+              "% of crossings were provisional — the camera sees too little floor either side of the line.</span>";
+    }
+    $("countHint").innerHTML = hint;
+  }
+
+  // Enrolled people's arrival and departure per day. "crossing" means the
+  // counting line saw them; "sighting" means only their face was in view,
+  // which for a departure is the last time they were seen, not a door.
+  function renderAttendance(s) {
+    var a = s.attendance;
+    var section = $("attendanceSection");
+    if (!a) { section.hidden = true; return; }
+    section.hidden = false;
+    var body = $("attendanceBody");
+    body.innerHTML = "";
+    var weakest = false;
+    function clock(ts) { return ts ? ts.slice(11, 16) : "—"; }
+    function cell(text, how) {
+      var td = document.createElement("td");
+      td.className = "mono";
+      td.textContent = text;
+      if (how === "sighting") {
+        var chip = document.createElement("span");
+        chip.className = "ev-hint"; chip.textContent = "seen";
+        td.appendChild(chip);
+      }
+      return td;
+    }
+    a.rows.forEach(function (r) {
+      var tr = document.createElement("tr");
+      var day = document.createElement("td"); day.className = "mono"; day.textContent = r.day;
+      var who = document.createElement("td"); who.textContent = r.person; who.style.fontWeight = "500";
+      var hours = document.createElement("td"); hours.className = "mono";
+      hours.textContent = r.hours_on_site === null ? "—" : r.hours_on_site.toFixed(1) + " h";
+      if (r.left_by === "sighting") weakest = true;
+      tr.appendChild(day); tr.appendChild(who);
+      tr.appendChild(cell(clock(r.arrived), r.arrived_by));
+      tr.appendChild(cell(clock(r.left), r.left_by));
+      tr.appendChild(hours);
+      body.appendChild(tr);
+    });
+    $("attendanceNote").textContent = "enrolled people · last " + a.days + " days";
+    $("attendanceHint").textContent =
+      "Only enrolled people appear. Arrived and Left are door crossings when the counting line saw " +
+      "them; \u201cseen\u201d means only their face was in view" +
+      (weakest ? " — a departure marked seen is the last time they were seen, not necessarily when they left." : ".") +
+      " On site is first to last, not hours worked.";
+  }
+
+  function renderFootfall(s) {
+    var days = s.footfall || [];
+    var chart = $("footfallChart");
+    chart.innerHTML = "";
+
+    // Counting-only install: there is no face pipeline to resolve identities,
+    // so the whole section is noise rather than an empty state.
+    $("footfallSection").hidden = !days.length && !!s.counting;
+
+    if (!days.length) {
+      $("footfallToday").textContent = "0";
+      $("footfallNote").textContent = "";
+      $("footfallHint").textContent = "";
+      return;
+    }
+
+    var today = days[days.length - 1];
+    $("footfallToday").textContent = today.footfall;
+
+    var max = 1;
+    days.forEach(function (d) { max = Math.max(max, d.footfall); });
+
+    days.forEach(function (d) {
+      var wrap = document.createElement("div");
+      wrap.className = "footfall-bar-wrap";
+      var bar = document.createElement("div");
+      bar.className = "footfall-bar";
+      var fill = document.createElement("div");
+      fill.className = "footfall-bar-fill" + (d.date === today.date ? " today" : "");
+      fill.style.height = Math.max(d.footfall ? 6 : 2, (d.footfall / max) * 100) + "%";
+      fill.title = d.date + " — " + d.footfall + " distinct " + (d.footfall === 1 ? "person" : "people") +
+        " · " + d.sightings + " sighting(s) logged" + (d.workers ? " · " + d.workers + " worker(s) not counted" : "");
+      bar.appendChild(fill);
+      var label = document.createElement("div");
+      label.className = "footfall-day-label mono";
+      label.textContent = d.date.slice(5);
+      wrap.appendChild(bar); wrap.appendChild(label);
+      chart.appendChild(wrap);
+    });
+
+    $("footfallNote").textContent = "identities resolved per day · last " + days.length + " days";
+    var plainUnknown = s.unknown ? s.unknown.sightings : 0;
+    $("footfallHint").textContent = "Counts each distinct unrecognised face (Unknown-NNN) once per day it was seen. Enrolled workers are never counted." +
+      (plainUnknown ? " Plain “Unknown” sightings can't be told apart from each other, so they aren't included in this count." : "") +
+      (s.counting ? " This is not the footfall number — it misses anyone whose face was never usable, and splits one visitor across several ids. Use People in and out above." : "");
+  }
+
+  function renderNow(s) {
+    var row = $("nowRow");
+    row.innerHTML = "";
+    var here = s.people.filter(function (p) { return p.present; });
+    var strangerHere = s.unknown && s.unknown.present;
+
+    if (!here.length && !strangerHere) {
+      var empty = document.createElement("div");
+      empty.className = "empty";
+      empty.innerHTML = s.total_events
+        ? "Nobody in front of the camera in the last " + s.present_window_seconds + " seconds."
+        : "No sightings recorded yet. Start the camera with <code>./start.sh</code>.";
+      row.appendChild(empty);
+      $("nowNote").textContent = "";
+      return;
+    }
+
+    here.forEach(function (p) {
+      var card = document.createElement("div");
+      card.className = "person present";
+      card.appendChild(avatarEl(p));
+      var text = document.createElement("div");
+      var name = document.createElement("div");
+      name.className = "person-name";
+      name.textContent = p.name;
+      var meta = document.createElement("div");
+      meta.className = "person-meta mono";
+      meta.textContent = ago(p.last, s.generated) + " · " + p.best.toFixed(2);
+      text.appendChild(name); text.appendChild(meta);
+      card.appendChild(text);
+      row.appendChild(card);
+    });
+
+    if (strangerHere) {
+      var card2 = document.createElement("div");
+      card2.className = "person";
+      card2.appendChild(avatarEl({ name: "Unknown" }));
+      var t2 = document.createElement("div");
+      t2.innerHTML = '<div class="person-name">Unidentified</div>';
+      var m2 = document.createElement("div");
+      m2.className = "person-meta mono";
+      m2.textContent = ago(s.unknown.last, s.generated) + " · " + s.unknown.best.toFixed(2);
+      t2.appendChild(m2);
+      card2.appendChild(t2);
+      row.appendChild(card2);
+    }
+    $("nowNote").textContent = "seen in the last " + s.present_window_seconds + "s";
+  }
+
+  function renderTimeline(s) {
+    var lanes = $("lanes");
+    lanes.innerHTML = "";
+    var start = new Date(s.window_start).getTime();
+    var end = new Date(s.generated).getTime();
+    var span = Math.max(1, end - start);
+
+    var rows = s.people.map(function (p) {
+      return { name: p.name, marks: p.marks, stranger: false };
+    });
+    if (s.unknown) rows.push({ name: "Unidentified", marks: s.unknown.marks, stranger: true });
+
+    if (!rows.length) {
+      lanes.innerHTML = '<div class="empty">Nothing recorded in this window.</div>';
+      $("axisStart").textContent = ""; $("axisEnd").textContent = "";
+      return;
+    }
+
+    rows.forEach(function (r) {
+      var lane = document.createElement("div");
+      lane.className = "lane";
+      var label = document.createElement("div");
+      label.className = "lane-name" + (r.stranger ? " stranger" : "");
+      label.textContent = r.name;
+      var track = document.createElement("div");
+      track.className = "track";
+      r.marks.forEach(function (m) {
+        var tick = document.createElement("div");
+        tick.className = "mark " + band(m.score, s.threshold);
+        var pct = ((new Date(m.ts).getTime() - start) / span) * 100;
+        tick.style.left = Math.max(0, Math.min(99.6, pct)) + "%";
+        tick.title = hhmmss(m.ts) + " · " + m.score.toFixed(2);
+        track.appendChild(tick);
+      });
+      lane.appendChild(label); lane.appendChild(track);
+      lanes.appendChild(lane);
+    });
+
+    $("axisStart").textContent = hhmm(s.window_start);
+    $("axisEnd").textContent = "now " + hhmm(s.generated);
+    $("timelineNote").textContent = rows.length + (rows.length === 1 ? " lane" : " lanes") +
+      " · each tick is one logged sighting";
+  }
+
+  function renderPeople(s) {
+    var body = $("peopleBody");
+    body.innerHTML = "";
+    var rows = s.people.slice();
+    if (s.unknown) {
+      rows.push({
+        name: "Unidentified", sightings: s.unknown.sightings, first: s.unknown.first,
+        last: s.unknown.last, best: s.unknown.best, present: s.unknown.present, stranger: true
+      });
+    }
+    if (!rows.length) {
+      var tr = document.createElement("tr");
+      var td = document.createElement("td");
+      td.colSpan = 5; td.style.color = "var(--ink-3)";
+      td.textContent = "Nobody seen yet.";
+      tr.appendChild(td); body.appendChild(tr);
+      $("peoplePager").innerHTML = "";
+      return;
+    }
+
+    peoplePage = renderPager("peoplePager", peoplePage, rows.length, PAGE_SIZE, function (newPage) {
+      peoplePage = newPage;
+      renderPeople(state);
+    });
+    rows = rows.slice((peoplePage - 1) * PAGE_SIZE, peoplePage * PAGE_SIZE);
+
+    rows.forEach(function (p) {
+      var tr = document.createElement("tr");
+
+      var tdName = document.createElement("td");
+      var cell = document.createElement("div");
+      cell.className = "name-cell";
+      cell.appendChild(avatarEl({ name: p.stranger ? "Unknown" : p.name, avatar: p.avatar }));
+      var nm = document.createElement("span");
+      nm.textContent = p.name;
+      if (p.stranger) nm.style.color = "var(--ink-2)";
+      cell.appendChild(nm);
+      if (p.camera) {
+        // Unknown-NNN is only unique per camera -- two cameras can each mint
+        // their own "Unknown-005" for two different real people, so tag which
+        // camera this one is from rather than let them look like one visitor.
+        var camTag = document.createElement("span");
+        camTag.className = "mono";
+        camTag.style.color = "var(--ink-3)";
+        camTag.style.marginLeft = "6px";
+        camTag.textContent = "(" + p.camera + ")";
+        cell.appendChild(camTag);
+      }
+      if (p.present) {
+        var chip = document.createElement("span");
+        chip.className = "chip here";
+        chip.textContent = "here now";
+        cell.appendChild(chip);
+      }
+      tdName.appendChild(cell);
+
+      var tdCount = document.createElement("td");
+      tdCount.className = "mono";
+      tdCount.textContent = p.sightings;
+
+      var tdFirst = document.createElement("td");
+      tdFirst.className = "mono"; tdFirst.style.color = "var(--ink-2)";
+      tdFirst.textContent = dateTime(p.first, s.generated);
+
+      var tdLast = document.createElement("td");
+      tdLast.className = "mono"; tdLast.style.color = "var(--ink-2)";
+      tdLast.textContent = dateTime(p.last, s.generated);
+
+      var tdScore = document.createElement("td");
+      tdScore.appendChild(scoreCell(p.best, s.threshold));
+
+      [tdName, tdCount, tdFirst, tdLast, tdScore].forEach(function (td) { tr.appendChild(td); });
+      body.appendChild(tr);
+    });
+  }
+
+  function renderFeed(s) {
+    var feed = $("feed");
+    feed.innerHTML = "";
+    if (!s.events.length) {
+      feed.innerHTML = '<div class="ev" style="display:block;color:var(--ink-3)">No events in this window.</div>';
+      $("feedNote").textContent = "";
+      $("feedPager").innerHTML = "";
+      return;
+    }
+
+    eventsPage = renderPager("feedPager", eventsPage, s.events.length, PAGE_SIZE, function (newPage) {
+      eventsPage = newPage;
+      renderFeed(state);
+    });
+    var pageEvents = s.events.slice((eventsPage - 1) * PAGE_SIZE, eventsPage * PAGE_SIZE);
+
+    pageEvents.forEach(function (e) {
+      var row = document.createElement("div");
+      row.className = "ev";
+
+      var time = document.createElement("div");
+      time.className = "mono ev-time";
+      time.textContent = hhmmss(e.ts);
+
+      var who = document.createElement("div");
+      who.className = "ev-who";
+      if (e.image) {
+        var img = document.createElement("img");
+        img.className = "ev-thumb"; img.src = e.image; img.alt = "";
+        who.appendChild(img);
+      }
+      var name = document.createElement("span");
+      name.className = "ev-name" + (e.name === "Unknown" ? " stranger" : "");
+      name.textContent = e.name === "Unknown" ? "Unidentified" : e.name;
+      who.appendChild(name);
+      // An Unidentified row the gallery nearly placed says who it nearly was.
+      // This is a hint for review, not a claim: the name stays Unidentified
+      // exactly because the match was not certain enough to act on.
+      if (e.candidate && e.name === "Unknown") {
+        var hint = document.createElement("span");
+        hint.className = "ev-hint";
+        hint.textContent = "probably " + e.candidate;
+        who.appendChild(hint);
+      }
+
+      row.appendChild(time); row.appendChild(who);
+      row.appendChild(scoreCell(e.similarity, s.threshold));
+      feed.appendChild(row);
+    });
+    $("feedNote").textContent = s.events.length + " in this window · " + s.total_events + " all time";
+  }
+
+  function render(s) {
+    state = s;
+    $("cameraId").textContent = s.cameras.join(" · ");
+    renderCounting(s);
+    renderAttendance(s);
+    renderFootfall(s);
+    renderNow(s);
+    renderTimeline(s);
+    renderPeople(s);
+    renderFeed(s);
+
+    var enrolled = s.enrolled.length
+      ? s.enrolled.length + " enrolled: " + s.enrolled.join(", ")
+      : "nobody enrolled yet";
+    var near = s.unknown && s.unknown.near_misses
+      ? " · " + s.unknown.near_misses + " unidentified sighting(s) scored just under the threshold — likely a known face the matcher missed"
+      : "";
+    $("footMeta").textContent = "threshold " + s.threshold + " · " + enrolled + near;
+
+    $("dot").className = "dot" + (live ? " on" : "");
+    $("feedState").textContent = live ? "live" : "snapshot";
+  }
+
+  function setWindow(mins) {
+    minutes = mins;
+    peoplePage = 1;
+    eventsPage = 1;
+    Array.prototype.forEach.call($("windows").children, function (b) {
+      b.setAttribute("aria-pressed", String(Number(b.dataset.min) === mins));
+    });
+    refresh();
+  }
+
+  function refresh() {
+    fetch("/api/state?minutes=" + minutes, { cache: "no-store" })
+      .then(function (r) { if (!r.ok) throw new Error("no api"); return r.json(); })
+      .then(function (s) { live = true; render(s); })
+      .catch(function () {
+        live = false;
+        if (state) render(state);
+        Array.prototype.forEach.call($("windows").children, function (b) {
+          b.disabled = true;
+          b.style.opacity = Number(b.dataset.min) === minutes ? "1" : ".4";
+          b.style.cursor = "default";
+          b.title = "Fixed window — this is a saved snapshot, not a live feed.";
+        });
+      });
+  }
+
+  $("windows").addEventListener("click", function (e) {
+    var btn = e.target.closest("button[data-min]");
+    if (btn) setWindow(Number(btn.dataset.min));
+  });
+
+  $("themeBtn").addEventListener("click", function () {
+    var root = document.documentElement;
+    var dark = root.getAttribute("data-theme") === "dark" ||
+      (!root.getAttribute("data-theme") && matchMedia("(prefers-color-scheme: dark)").matches);
+    root.setAttribute("data-theme", dark ? "light" : "dark");
+  });
+
+  if (state) render(state);
+  setWindow(minutes);
+  setInterval(refresh, 3000);
+})();
+</script>

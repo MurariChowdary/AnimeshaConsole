@@ -1,0 +1,59 @@
+# Environment & Credentials
+.env
+*.env.local
+
+# SQL Server Database Data Files
+*.mdf
+*.ldf
+*.ndf
+*.bak
+*.remote_bak
+*.remote_save
+
+# SQLite & Runtime Data
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+data/
+data/snapshots/
+*.flag
+
+# Large Installers, Archives & Binaries (>100MB violates GitHub limits)
+*.exe
+*.msi
+*.zip
+*.tar.gz
+*.7z
+*.rar
+*.dylib
+*.dll
+*.so
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+ENV/
+*.log
+
+# .NET / C# Build Outputs
+bin/
+obj/
+[Bb]in/
+[Oo]bj/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# IDE / Editor Files
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+[Dd]esktop.ini

@@ -1,0 +1,15 @@
+# Phase 1 (laptop webcam) needs nothing beyond OpenCV itself.
+# YuNet (detection) and SFace (embedding) are built into OpenCV's objdetect
+# module; only their .onnx weights are downloaded, by src/download_models.py.
+opencv-python>=4.9
+numpy>=1.26
+
+# Counting chain (src/detect.py, tracker.py, crossing.py).
+# scipy is here for exactly one function -- linear_sum_assignment, the
+# Hungarian solver the tracker uses to assign detections to tracks. Greedy
+# assignment needs no dependency and is usually identical with one or two
+# people in frame, but it fails in the case that matters: when a partially
+# occluded track competes for the same detection, greedy loses the track and
+# spawns a phantom, and a phantom is a miscount. BSD-3-Clause, so no
+# commercial constraint. See tracker.py for the worked example.
+scipy>=1.11
