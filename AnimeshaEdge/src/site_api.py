@@ -881,7 +881,17 @@ def _csv(rows: list[dict]) -> bytes:
 
 # -- test mode events & items --------------------------------------------------------
 
-def test_events_query(db_path: Path, page: int = 1, limit: int = 15, label: str = "", direction: str = "", search: str = "", order: str = "desc") -> dict:
+def test_events_query(
+    db_path: Path,
+    page: int = 1,
+    limit: int = 15,
+    label: str = "",
+    direction: str = "",
+    product: str = "",
+    status: str = "",
+    search: str = "",
+    order: str = "desc"
+) -> dict:
     page = max(1, page)
     limit = max(1, min(100, limit))
     offset = (page - 1) * limit
@@ -895,10 +905,16 @@ def test_events_query(db_path: Path, page: int = 1, limit: int = 15, label: str 
     if direction.strip() and direction.strip().lower() in ("in", "out"):
         where_clauses.append("direction = ?")
         params.append(direction.strip().lower())
+    if product.strip():
+        where_clauses.append("product_name = ?")
+        params.append(product.strip())
+    if status.strip():
+        where_clauses.append("match_status = ?")
+        params.append(status.strip().lower())
     if search.strip():
-        where_clauses.append("(label LIKE ? OR CAST(track_id AS TEXT) LIKE ?)")
-        params.append(f"%{search.strip()}%")
-        params.append(f"%{search.strip()}%")
+        where_clauses.append("(label LIKE ? OR product_name LIKE ? OR CAST(track_id AS TEXT) LIKE ?)")
+        s_term = f"%{search.strip()}%"
+        params.extend([s_term, s_term, s_term])
 
     where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
 
@@ -915,15 +931,37 @@ def test_events_query(db_path: Path, page: int = 1, limit: int = 15, label: str 
                 box_json TEXT,
                 snapshot_path TEXT,
                 camera_slot TEXT,
+                product_id INTEGER,
+                product_name TEXT,
+                match_similarity REAL DEFAULT 0.0,
+                match_status TEXT DEFAULT 'untagged',
+                matched_angle TEXT,
+                crop_path TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(test_events)").fetchall()}
+        for col, col_type in [
+            ("product_id", "INTEGER"),
+            ("product_name", "TEXT"),
+            ("match_similarity", "REAL DEFAULT 0.0"),
+            ("match_status", "TEXT DEFAULT 'untagged'"),
+            ("matched_angle", "TEXT"),
+            ("crop_path", "TEXT"),
+        ]:
+            if col not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE test_events ADD COLUMN {col} {col_type}")
+                except Exception:
+                    pass
+
         count_row = conn.execute(f"SELECT COUNT(*) as cnt FROM test_events {where_sql}", params).fetchone()
         total = count_row["cnt"] if count_row else 0
 
         order_dir = "ASC" if str(order).strip().lower() == "asc" else "DESC"
         query_sql = f"""
-            SELECT id, track_id, label, direction, score, box_json, snapshot_path, camera_slot, created_at
+            SELECT id, track_id, label, direction, score, box_json, snapshot_path, camera_slot,
+                   product_id, product_name, match_similarity, match_status, matched_angle, crop_path, created_at
             FROM test_events
             {where_sql}
             ORDER BY created_at {order_dir}, id {order_dir}
@@ -938,6 +976,12 @@ def test_events_query(db_path: Path, page: int = 1, limit: int = 15, label: str 
                 snap_url = snap if snap.startswith(("/media?", "http://", "https://")) else f"/media?path={snap}"
             else:
                 snap_url = None
+
+            crop = r["crop_path"] if "crop_path" in r.keys() else None
+            if crop:
+                crop_url = crop if crop.startswith(("/media?", "http://", "https://")) else f"/media?path={crop}"
+            else:
+                crop_url = None
 
             created_str = str(r["created_at"] or "")
             time_part = created_str.split(" ")[-1] if " " in created_str else created_str
@@ -957,6 +1001,12 @@ def test_events_query(db_path: Path, page: int = 1, limit: int = 15, label: str 
                 "score": round(float(r["score"] or 0.0), 2),
                 "box": box_val,
                 "snapshot": snap_url,
+                "crop": crop_url,
+                "product_id": r["product_id"] if "product_id" in r.keys() else None,
+                "product_name": r["product_name"] if ("product_name" in r.keys() and r["product_name"]) else "Untagged",
+                "match_similarity": round(float(r["match_similarity"] or 0.0), 2) if "match_similarity" in r.keys() else 0.0,
+                "match_status": r["match_status"] if ("match_status" in r.keys() and r["match_status"]) else "untagged",
+                "matched_angle": r["matched_angle"] if "matched_angle" in r.keys() else None,
                 "time": time_part,
                 "created_at": created_str,
                 "camera": r["camera_slot"],
@@ -986,10 +1036,68 @@ def test_items_summary(db_path: Path) -> dict:
                 box_json TEXT,
                 snapshot_path TEXT,
                 camera_slot TEXT,
+                product_id INTEGER,
+                product_name TEXT,
+                match_similarity REAL DEFAULT 0.0,
+                match_status TEXT DEFAULT 'untagged',
+                matched_angle TEXT,
+                crop_path TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
         """)
-        sql = """
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(test_events)").fetchall()}
+        for col, col_type in [
+            ("product_id", "INTEGER"),
+            ("product_name", "TEXT"),
+            ("match_similarity", "REAL DEFAULT 0.0"),
+            ("match_status", "TEXT DEFAULT 'untagged'"),
+            ("matched_angle", "TEXT"),
+            ("crop_path", "TEXT"),
+        ]:
+            if col not in cols:
+                try:
+                    conn.execute(f"ALTER TABLE test_events ADD COLUMN {col} {col_type}")
+                except Exception:
+                    pass
+
+        # 1. Customer Products summary (Enrolled products + Untagged)
+        sql_products = """
+            SELECT 
+                COALESCE(NULLIF(product_name, ''), 'Untagged') as name,
+                product_id,
+                match_status,
+                COUNT(CASE WHEN direction = 'in' THEN 1 END) as in_qty,
+                COUNT(CASE WHEN direction = 'out' THEN 1 END) as out_qty,
+                COUNT(*) as total,
+                MAX(snapshot_path) as latest_snapshot,
+                MAX(crop_path) as latest_crop,
+                MAX(created_at) as last_seen
+            FROM test_events
+            GROUP BY COALESCE(NULLIF(product_name, ''), 'Untagged')
+            ORDER BY (CASE WHEN COALESCE(NULLIF(product_name, ''), 'Untagged') = 'Untagged' THEN 1 ELSE 0 END) ASC, total DESC
+        """
+        prod_rows = conn.execute(sql_products).fetchall()
+        products = []
+        for r in prod_rows:
+            snap = r["latest_snapshot"]
+            snap_url = (f"/media?path={snap}" if snap and not snap.startswith(("/media?", "http")) else snap) if snap else None
+            crop = r["latest_crop"]
+            crop_url = (f"/media?path={crop}" if crop and not crop.startswith(("/media?", "http")) else crop) if crop else None
+            products.append({
+                "name": r["name"],
+                "product_id": r["product_id"],
+                "status": r["match_status"] or ("untagged" if r["name"] == "Untagged" else "matched"),
+                "in": r["in_qty"],
+                "out": r["out_qty"],
+                "total": r["total"],
+                "net": r["in_qty"] - r["out_qty"],
+                "latest_snapshot": snap_url,
+                "latest_crop": crop_url,
+                "last_seen": r["last_seen"],
+            })
+
+        # 2. Generic AI class breakdown
+        sql_labels = """
             SELECT 
                 label,
                 COUNT(CASE WHEN direction = 'in' THEN 1 END) as in_qty,
@@ -1001,7 +1109,7 @@ def test_items_summary(db_path: Path) -> dict:
             GROUP BY label
             ORDER BY total DESC
         """
-        rows = conn.execute(sql).fetchall()
+        rows = conn.execute(sql_labels).fetchall()
         items = []
         for r in rows:
             snap = r["latest_snapshot"]
@@ -1014,7 +1122,49 @@ def test_items_summary(db_path: Path) -> dict:
                 "latest_snapshot": snap_url,
                 "last_seen": r["last_seen"],
             })
-        return {"items": items}
+
+        # 3. Recent untagged items for 1-click enrolment
+        sql_untagged = """
+            SELECT id, track_id, label, direction, score, crop_path, snapshot_path, created_at
+            FROM test_events
+            WHERE match_status = 'untagged' AND crop_path IS NOT NULL AND crop_path != ''
+            ORDER BY id DESC
+            LIMIT 20
+        """
+        untagged_rows = conn.execute(sql_untagged).fetchall()
+        untagged_items = []
+        for r in untagged_rows:
+            crop = r["crop_path"]
+            crop_url = (f"/media?path={crop}" if crop and not crop.startswith(("/media?", "http")) else crop) if crop else None
+            snap = r["snapshot_path"]
+            snap_url = (f"/media?path={snap}" if snap and not snap.startswith(("/media?", "http")) else snap) if snap else None
+            untagged_items.append({
+                "id": r["id"],
+                "track_id": r["track_id"],
+                "label": r["label"],
+                "direction": r["direction"],
+                "score": round(float(r["score"] or 0.0), 2),
+                "crop": crop_url,
+                "snapshot": snap_url,
+                "created_at": r["created_at"],
+            })
+
+        counts_row = conn.execute("""
+            SELECT 
+                COUNT(*) as total_events,
+                COUNT(CASE WHEN match_status = 'matched' THEN 1 END) as matched_count,
+                COUNT(CASE WHEN match_status != 'matched' OR match_status IS NULL THEN 1 END) as untagged_count
+            FROM test_events
+        """).fetchone()
+
+        return {
+            "products": products,
+            "items": items,
+            "untagged": untagged_items,
+            "total_events": counts_row["total_events"] if counts_row else 0,
+            "matched_count": counts_row["matched_count"] if counts_row else 0,
+            "untagged_count": counts_row["untagged_count"] if counts_row else 0,
+        }
 
 
 def handle_get(handler, route: str, one, state: dict) -> bool:
@@ -1081,6 +1231,14 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             "stream_port": proc_status.get("stream_port"),
             "pid": proc_status.get("pid"),
         })
+    elif route == "/api/test/config":
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        handler._json(mgr.get_full_state())
+    elif route == "/api/test/profiles":
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        handler._json({"profiles": mgr.load_profiles()})
     elif route == "/api/test/counts":
         state_file = runner.events_db.parent / "test_state.json"
         counts = {"in": 0, "out": 0, "total": 0, "unique": 0, "active_tracks": 0, "fps": 0.0, "det_fps": 0.0, "recent": []}
@@ -1102,9 +1260,11 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             limit = 15
         label = one("label") or ""
         direction = one("direction") or ""
+        product = one("product") or ""
+        status = one("status") or ""
         search = one("search") or ""
         order = one("order", "desc") or "desc"
-        handler._json(test_events_query(runner.events_db, page=page, limit=limit, label=label, direction=direction, search=search, order=order))
+        handler._json(test_events_query(runner.events_db, page=page, limit=limit, label=label, direction=direction, product=product, status=status, search=search, order=order))
     elif route == "/api/test/items":
         handler._json(test_items_summary(runner.events_db))
     elif route == "/media":
@@ -1209,10 +1369,21 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             img_data = p.get("image") or ""
             if not img_data:
                 continue
-            header, encoded = img_data.split(",", 1) if "," in img_data else ("", img_data)
-            blob = base64.b64decode(encoded)
-            arr = np.frombuffer(blob, np.uint8)
-            crop = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            crop = None
+            if img_data.startswith("data:image"):
+                header, encoded = img_data.split(",", 1) if "," in img_data else ("", img_data)
+                blob = base64.b64decode(encoded)
+                arr = np.frombuffer(blob, np.uint8)
+                crop = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            else:
+                raw_p = img_data
+                if raw_p.startswith("/media?path="):
+                    raw_p = raw_p[len("/media?path="):]
+                fpath = Path(raw_p)
+                if not fpath.is_file() and runner.events_db:
+                    fpath = runner.events_db.parent / raw_p
+                if fpath.is_file():
+                    crop = cv2.imread(str(fpath))
             if crop is None or crop.size == 0:
                 continue
 
@@ -1330,6 +1501,32 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             conn.execute("DELETE FROM sqlite_sequence WHERE name='test_events'")
         activity.add("Cleared Test Mode event history", "camera")
         handler._json({"ok": True})
+    elif route == "/api/test/config":
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        cfg = payload.get("config") if "config" in payload else payload
+        ok = mgr.save_config(cfg)
+        handler._json({"ok": ok, "config": mgr.load_config()})
+    elif route == "/api/test/profiles/save":
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        name = (payload.get("name") or "").strip()
+        cfg = payload.get("config") or mgr.load_config()
+        if not name:
+            handler._fail("profile name required", 400)
+            return True
+        ok = mgr.save_profile(name, cfg)
+        handler._json({"ok": ok, "profiles": list(mgr.load_profiles().keys())})
+    elif route == "/api/test/profiles/load":
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        name = (payload.get("name") or "").strip()
+        profiles = mgr.load_profiles()
+        if name not in profiles:
+            handler._fail(f"Profile '{name}' not found", 404)
+            return True
+        mgr.save_config(profiles[name])
+        handler._json({"ok": True, "active_config": profiles[name]})
     elif route == "/api/test/line":
         updates = {}
         if "line" in payload:

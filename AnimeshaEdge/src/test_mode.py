@@ -36,7 +36,8 @@ from .crossing import (
 )
 from .draw import draw_counting_line, draw_hud
 from .stream import FrameStreamer
-from .test_detect import DEFAULT_CONF_FLOOR, DEFAULT_INPUT_SIZE, ObjectDetector
+from .test_config import TestConfigManager
+from .test_detect import DEFAULT_CONF_FLOOR, DEFAULT_INPUT_SIZE, DEFAULT_MODELS_DIR, ObjectDetector, box_iou
 from .tracker import MultiObjectTracker
 
 log = logging.getLogger("test_mode")
@@ -163,11 +164,13 @@ class MovableCrossingCounter:
         min_hits: int = 3,
         min_side_dwell: int = 2,
         state_ttl: float = 5.0,
+        target_mode: str = "objects_only",
     ) -> None:
         self.line = line
         self.min_hits = min_hits
         self.min_side_dwell = min_side_dwell
         self.state_ttl = state_ttl
+        self.target_mode = target_mode
 
         self.states: dict[int, MovableTrackState] = {}
         self.entries = 0
@@ -294,10 +297,20 @@ class MovableCrossingCounter:
                 if track_label in EXCLUDED_CROSSING_CLASSES:
                     continue
 
+                # OBJECT-ONLY MODE: Ignore person tracks when counting objects crossing the virtual line
+                if self.target_mode == "objects_only" and (track_label == "person" or getattr(track, "class_id", -1) == 0):
+                    continue
+
                 if track.hits >= self.min_hits:
                     # Calculate true displacement vector across the line normal
                     displacement = float(np.dot(pt - st.entry_pt, normal))
                     travel_dist = float(np.linalg.norm(pt - st.entry_pt))
+
+                    # Strict stationary filter: object must have genuine travel displacement
+                    # and non-stationary velocity (rejects stationary desk items/furniture)
+                    speed = float(np.linalg.norm(getattr(track, "velocity", np.zeros(2))))
+                    if travel_dist < min_displacement or (speed < 10.0 and travel_dist < min_displacement * 1.2):
+                        continue
 
                     # A -> Margin -> B: IN (positive displacement)
                     if st.committed_side == SIDE_A and side == SIDE_B and displacement >= min_displacement:
@@ -348,10 +361,28 @@ class TestModeRunner:
         self.stream_host = stream_host
         self.camera_slot = camera_slot
         self.events_db_path = Path(events_db) if events_db else (DATA_DIR / "events.db")
+        self.belt_db_path = DATA_DIR / "belt_items.db"
+
+        # Product Identification & Item Matching Engine
+        self.look_model = None
+        try:
+            from .item_fingerprint import LookModel
+            self.look_model = LookModel(DEFAULT_MODELS_DIR)
+            log.info("Initialized LookModel for Test Mode product identification.")
+        except Exception as e:
+            log.warning(f"LookModel initialization deferred: {e}")
 
         self.running = False
         self.lock = threading.RLock()
         self._ensure_db()
+
+        self.config_mgr = TestConfigManager()
+        self.frame_stride = 2
+        self.active_dets_count = 0
+        self.det_latency_ms = 0.0
+        self.target_mode: str = "objects_only"
+        self.active_config = self.config_mgr.load_config()
+        self.apply_config(self.active_config, initial=True)
 
         # Metrics & Counting State
         self.unique_crossed_ids: set[int] = set()
@@ -365,6 +396,9 @@ class TestModeRunner:
 
         # Category occurrences: category -> {"in": count, "out": count}
         self.category_counts: dict[str, dict[str, int]] = {}
+
+        # Enrolled Product occurrences: product_name -> {"in": count, "out": count, "total": count, ...}
+        self.product_counts: dict[str, dict[str, Any]] = {}
 
         # Track metadata mapping: track_id -> (label, score)
         self.track_labels: dict[int, tuple[str, float]] = {}
@@ -389,28 +423,73 @@ class TestModeRunner:
                         box_json TEXT,
                         snapshot_path TEXT,
                         camera_slot TEXT,
+                        product_id INTEGER,
+                        product_name TEXT,
+                        match_similarity REAL DEFAULT 0.0,
+                        match_status TEXT DEFAULT 'untagged',
+                        matched_angle TEXT,
+                        crop_path TEXT,
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     );
                 """)
+                # Additive migration if table was already created with fewer columns:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(test_events)").fetchall()}
+                if "product_id" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN product_id INTEGER")
+                if "product_name" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN product_name TEXT")
+                if "match_similarity" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN match_similarity REAL DEFAULT 0.0")
+                if "match_status" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN match_status TEXT DEFAULT 'untagged'")
+                if "matched_angle" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN matched_angle TEXT")
+                if "crop_path" not in cols:
+                    conn.execute("ALTER TABLE test_events ADD COLUMN crop_path TEXT")
+
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_test_events_created ON test_events(created_at DESC);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_test_events_label ON test_events(label);")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_test_events_dir ON test_events(direction);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_test_events_prod ON test_events(product_name);")
         except Exception as e:
             log.warning(f"Could not ensure test_events schema: {e}")
 
-    def _record_event_db(self, track_id: int, label: str, direction: str, score: float, box: list | None, snap_url: str | None) -> int | None:
+    def _record_event_db(
+        self,
+        track_id: int,
+        label: str,
+        direction: str,
+        score: float,
+        box: list | None,
+        snap_url: str | None,
+        product_id: int | None = None,
+        product_name: str | None = None,
+        match_similarity: float = 0.0,
+        match_status: str = "untagged",
+        matched_angle: str | None = None,
+        crop_path: str | None = None,
+    ) -> int | None:
         try:
             box_json = json.dumps(box) if box is not None else None
             raw_path = snap_url or ""
             if raw_path.startswith("/media?path="):
                 raw_path = raw_path[len("/media?path="):]
+            raw_crop = crop_path or ""
+            if raw_crop.startswith("/media?path="):
+                raw_crop = raw_crop[len("/media?path="):]
             with sqlite3.connect(str(self.events_db_path), timeout=10.0) as conn:
                 cur = conn.execute(
                     """
-                    INSERT INTO test_events (track_id, label, direction, score, box_json, snapshot_path, camera_slot, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+                    INSERT INTO test_events (
+                        track_id, label, direction, score, box_json, snapshot_path, camera_slot,
+                        product_id, product_name, match_similarity, match_status, matched_angle, crop_path, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
                     """,
-                    (track_id, label, direction, float(score or 0.0), box_json, raw_path, self.camera_slot or str(self.source)),
+                    (
+                        track_id, label, direction, float(score or 0.0), box_json, raw_path, self.camera_slot or str(self.source),
+                        product_id, product_name or "Untagged", float(match_similarity or 0.0), match_status, matched_angle, raw_crop,
+                    ),
                 )
                 return cur.lastrowid
         except Exception as e:
@@ -426,10 +505,57 @@ class TestModeRunner:
             self.counter.recent.clear()
             self.unique_crossed_ids.clear()
             self.recent_crossings.clear()
+            self.category_counts.clear()
+            self.product_counts.clear()
             self.last_crossing_banner = None
             self.last_crossing_time = 0.0
             log.info("Test Mode counts reset to zero.")
             self._write_state()
+
+    def apply_config(self, cfg: dict, initial: bool = False) -> None:
+        """Apply test configuration updates to detector and tracker at runtime."""
+        with self.lock:
+            import copy
+            self.active_config = copy.deepcopy(cfg)
+            det_cfg = cfg.get("detection", {})
+            mod_cfg = cfg.get("model", {})
+            trk_cfg = cfg.get("tracking", {})
+
+            # Update detector parameters
+            if self.detector is not None:
+                self.detector.update_params(
+                    input_size=det_cfg.get("input_size", 416),
+                    conf_floor=det_cfg.get("confidence_floor", 0.25),
+                    nms_threshold=det_cfg.get("nms_threshold", 0.45),
+                    allowed_classes=det_cfg.get("allowed_classes"),
+                    enable_motion=cfg.get("motion", {}).get("enabled", False),
+                )
+                sel_model = mod_cfg.get("selected_file")
+                if sel_model and getattr(self.detector, "model_filename", None) != sel_model:
+                    switched = self.detector.switch_model(sel_model)
+                    if switched:
+                        log.info(f"Model switched to {sel_model}")
+
+            # Target counting mode (objects_only vs all_entities)
+            self.target_mode = det_cfg.get("target_mode", "objects_only")
+            if hasattr(self.counter, "target_mode"):
+                self.counter.target_mode = self.target_mode
+
+            # Update stride
+            self.frame_stride = max(1, min(4, int(det_cfg.get("frame_stride", 2))))
+
+            # Update tracker parameters
+            if hasattr(self.tracker, "class_aware"):
+                self.tracker.class_aware = bool(trk_cfg.get("class_aware", True))
+            if "high_threshold" in trk_cfg:
+                self.tracker.high_threshold = float(trk_cfg["high_threshold"])
+            if "low_threshold" in trk_cfg:
+                self.tracker.low_threshold = float(trk_cfg["low_threshold"])
+            if "max_age_seconds" in trk_cfg:
+                self.tracker.max_age_seconds = float(trk_cfg["max_age_seconds"])
+
+            if not initial:
+                log.info(f"Applied live test configuration: input_size={self.detector.input_size}, stride={self.frame_stride}, conf={self.detector.conf_floor}")
 
     def get_stats(self) -> dict:
         with self.lock:
@@ -443,9 +569,17 @@ class TestModeRunner:
                 "total": total,
                 "unique": unique,
                 "categories": self.category_counts,
+                "products": self.product_counts,
                 "active_tracks": self.active_tracks_count,
+                "active_detections": self.active_dets_count,
                 "fps": round(self.fps, 1),
                 "det_fps": round(self.det_fps, 1),
+                "det_latency_ms": round(self.det_latency_ms, 1),
+                "model": getattr(self.detector, "model_filename", "object_detection_yolox_2022nov.onnx"),
+                "input_size": getattr(self.detector, "input_size", 416),
+                "conf_floor": getattr(self.detector, "conf_floor", 0.25),
+                "frame_stride": self.frame_stride,
+                "target_mode": self.target_mode,
                 "recent": list(self.recent_crossings),
                 "updated": time.time(),
             }
@@ -461,7 +595,83 @@ class TestModeRunner:
             log.debug(f"State write failed: {e}")
 
     
-    def _save_snapshot(self, frame: np.ndarray, track_id: int, label: str, direction: str, box: tuple[int, int, int, int] | None = None) -> str | None:
+    def _save_crop(self, frame: np.ndarray, track_id: int, direction: str, box: tuple | list | np.ndarray) -> tuple[np.ndarray | None, str | None]:
+        try:
+            crops_dir = Path("data/snapshots/crops")
+            crops_dir.mkdir(parents=True, exist_ok=True)
+            x1, y1, x2, y2 = [int(v) for v in box]
+            h, w = frame.shape[:2]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w, x2), min(h, y2)
+            if (x2 - x1) < 15 or (y2 - y1) < 15:
+                return None, None
+            crop = frame[y1:y2, x1:x2].copy()
+            filename = f"crop_{track_id}_{direction}_{int(time.time()*1000)}.jpg"
+            out_path = crops_dir / filename
+            cv2.imwrite(str(out_path), crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            return crop, f"/media?path=data/snapshots/crops/{filename}"
+        except Exception as e:
+            log.warning(f"Crop save failed: {e}")
+            return None, None
+
+    def match_product(self, crop: np.ndarray | None) -> tuple[int | None, str, float, str, str | None]:
+        """Match object crop against enrolled products in belt_items.db.
+        
+        Returns:
+            (product_id, product_name, match_similarity, match_status, matched_angle)
+        """
+        if self.look_model is None or crop is None or crop.shape[0] < 15 or crop.shape[1] < 15:
+            return (None, "Untagged", 0.0, "untagged", None)
+
+        try:
+            from .item_fingerprint import fingerprint
+            from .item_groups import GroupStore, decide
+
+            area = float(crop.shape[0] * crop.shape[1])
+            fp = fingerprint(crop, area, self.look_model)
+
+            if not self.belt_db_path.exists():
+                return (None, "Untagged", 0.0, "untagged", None)
+
+            store = GroupStore(self.belt_db_path)
+            try:
+                enrolled_groups = [g for g in store.groups.values() if g.name or g.positions]
+                if not enrolled_groups:
+                    return (None, "Untagged", 0.0, "untagged", None)
+
+                sim_thresh = float(self.active_config.get("detection", {}).get("product_similarity_threshold", 0.80))
+                decision = decide(fp, enrolled_groups, look_min=sim_thresh, colour_min=0.20, size_tolerance=0.0)
+
+                if decision.group is not None:
+                    p_id = decision.group.id
+                    p_name = decision.group.name or f"Type {p_id}"
+                    sim = round(float(decision.look), 3)
+                    matched_angle = "enrolled"
+                    for pos in decision.group.positions:
+                        if pos.look.shape == fp.look.shape and float(fp.look @ pos.look) == decision.look:
+                            matched_angle = pos.position
+                            break
+                    return (p_id, p_name, sim, "matched", matched_angle)
+                else:
+                    nearest_sim = round(float(decision.look), 3) if decision.nearest else 0.0
+                    return (None, "Untagged", nearest_sim, "untagged", None)
+            finally:
+                store.close()
+        except Exception as e:
+            log.warning(f"Product matching exception: {e}")
+            return (None, "Untagged", 0.0, "untagged", None)
+
+    def _save_snapshot(
+        self,
+        frame: np.ndarray,
+        track_id: int,
+        label: str,
+        direction: str,
+        box: tuple[int, int, int, int] | None = None,
+        product_name: str | None = None,
+        match_status: str = "untagged",
+        match_similarity: float = 0.0,
+    ) -> str | None:
         try:
             snap_dir = Path("data/snapshots/test")
             snap_dir.mkdir(parents=True, exist_ok=True)
@@ -470,37 +680,44 @@ class TestModeRunner:
 
             dir_text = "IN (A -> B)" if direction == "in" else "OUT (B -> A)"
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            blue_color = (255, 120, 0)  # Bright Blue in BGR
+            is_matched = (match_status == "matched" and product_name and product_name != "Untagged")
+            box_color = (0, 200, 100) if is_matched else (255, 120, 0)  # Green for matched product, Blue for untagged
+            display_name = product_name if is_matched else f"[Untagged] {label}"
 
-            # Draw prominent BLUE BOX encircling the crossed object
+            # Draw prominent BOX encircling the crossed object
             if box is not None:
                 x1, y1, x2, y2 = [int(v) for v in box]
-                cv2.rectangle(annotated, (x1, y1), (x2, y2), blue_color, 4)
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), box_color, 4)
 
                 # Corner accent brackets
                 bw, bh = x2 - x1, y2 - y1
                 clen = max(15, min(35, bw // 4, bh // 4))
-                cv2.line(annotated, (x1, y1), (x1 + clen, y1), (255, 210, 60), 5)
-                cv2.line(annotated, (x1, y1), (x1, y1 + clen), (255, 210, 60), 5)
-                cv2.line(annotated, (x2, y1), (x2 - clen, y1), (255, 210, 60), 5)
-                cv2.line(annotated, (x2, y1), (x2, y1 + clen), (255, 210, 60), 5)
-                cv2.line(annotated, (x1, y2), (x1 + clen, y2), (255, 210, 60), 5)
-                cv2.line(annotated, (x1, y2), (x1, y2 - clen), (255, 210, 60), 5)
-                cv2.line(annotated, (x2, y2), (x2 - clen, y2), (255, 210, 60), 5)
-                cv2.line(annotated, (x2, y2), (x2, y2 - clen), (255, 210, 60), 5)
+                accent_color = (255, 255, 255) if is_matched else (255, 210, 60)
+                cv2.line(annotated, (x1, y1), (x1 + clen, y1), accent_color, 5)
+                cv2.line(annotated, (x1, y1), (x1 + clen, y1), accent_color, 5)
+                cv2.line(annotated, (x2, y1), (x2 - clen, y1), accent_color, 5)
+                cv2.line(annotated, (x2, y1), (x2, y1 + clen), accent_color, 5)
+                cv2.line(annotated, (x1, y2), (x1 + clen, y2), accent_color, 5)
+                cv2.line(annotated, (x1, y2), (x1, y2 - clen), accent_color, 5)
+                cv2.line(annotated, (x2, y2), (x2 - clen, y2), accent_color, 5)
+                cv2.line(annotated, (x2, y2), (x2, y2 - clen), accent_color, 5)
 
                 # Badge on top of object
-                txt = f"#{track_id} {label.upper()} | {dir_text}"
+                txt = f"#{track_id} {display_name} | {dir_text}"
                 (tw, th), _ = cv2.getTextSize(txt, FONT, 0.65, 2)
                 ty = max(y1 - 10, th + 8)
-                cv2.rectangle(annotated, (x1, ty - th - 6), (x1 + tw + 12, ty + 4), blue_color, cv2.FILLED)
+                cv2.rectangle(annotated, (x1, ty - th - 6), (x1 + tw + 12, ty + 4), box_color, cv2.FILLED)
                 cv2.putText(annotated, txt, (x1 + 6, ty - 2), FONT, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
 
             # Draw top crossing banner
-            banner = f"CROSSED: #{track_id} {label.upper()} | {dir_text} | {stamp}"
+            if is_matched:
+                banner = f"CROSSED: #{track_id} {product_name.upper()} ({label.upper()}) | {dir_text} | sim {match_similarity:.2f} | {stamp}"
+            else:
+                banner = f"CROSSED: #{track_id} [UNTAGGED {label.upper()}] | {dir_text} | {stamp}"
+
             (tw, th), _ = cv2.getTextSize(banner, FONT, 0.65, 2)
             cv2.rectangle(annotated, (15, 15), (25 + tw, 25 + th + 10), (0, 0, 0), cv2.FILLED)
-            cv2.putText(annotated, banner, (20, 20 + th), FONT, 0.65, blue_color, 2, cv2.LINE_AA)
+            cv2.putText(annotated, banner, (20, 20 + th), FONT, 0.65, box_color, 2, cv2.LINE_AA)
 
             filename = f"crossing_{track_id}_{direction}_{int(time.time()*1000)}.jpg"
             out_path = snap_dir / filename
@@ -511,17 +728,23 @@ class TestModeRunner:
             return None
 
     def _associate_labels(self, tracks, detections):
-        """Map class labels and confidence to tracks based on closest detection."""
+        """Sync class labels and confidence from class-aware tracks without centroid swapping."""
         for t in tracks:
-            best_det = None
-            min_dist = float("inf")
+            # 1. Prefer track's own intrinsic class label established by class-aware tracking
+            t_label = getattr(t, "label", None)
+            t_score = getattr(t, "score", 0.0)
+            if t_label and t_label not in ("object", ""):
+                self.track_labels[t.track_id] = (t_label, t_score)
+                continue
 
-            tc = t.centroid
+            # 2. Strict IoU fallback only if track has no label yet
+            best_det = None
+            best_iou = 0.0
+            t_box = (int(t.box[0]), int(t.box[1]), int(t.box[2] - t.box[0]), int(t.box[3] - t.box[1]))
             for d in detections:
-                dc = d.centroid
-                dist = float(np.hypot(tc[0] - dc[0], tc[1] - dc[1]))
-                if dist < min_dist and dist < 120:
-                    min_dist = dist
+                iou = box_iou(t_box, d.box)
+                if iou > 0.35 and iou > best_iou:
+                    best_iou = iou
                     best_det = d
 
             if best_det is not None:
@@ -543,6 +766,7 @@ class TestModeRunner:
         det_t0 = time.time()
         det_frames = 0
         last_state_write = 0.0
+        last_config_check = 0.0
         detections: list = []
 
         try:
@@ -569,10 +793,22 @@ class TestModeRunner:
                     frame_count = 0
                     t0 = now
 
-                # Object Detection (run every 2nd frame for smooth 15-20 FPS)
+                # Check for config updates every 0.5s (live hot-reloading)
+                if now - last_config_check >= 0.5:
+                    last_config_check = now
+                    try:
+                        latest_cfg = self.config_mgr.load_config()
+                        if latest_cfg != self.active_config:
+                            self.apply_config(latest_cfg)
+                    except Exception as e:
+                        log.debug(f"Config check failed: {e}")
+
+                # Object Detection (run according to configured frame_stride)
                 t_det = time.time()
-                if frame_count % 2 == 0 or not detections:
+                if frame_count % self.frame_stride == 0 or not detections:
                     detections = self.detector.detect(frame)
+                    self.det_latency_ms = (time.time() - t_det) * 1000.0
+                    self.active_dets_count = len(detections)
                     det_frames += 1
                     if now - det_t0 >= 1.0:
                         self.det_fps = det_frames / (now - det_t0)
@@ -590,20 +826,51 @@ class TestModeRunner:
                     with self.lock:
                         for track_obj, direction in crossings:
                             tid = track_obj.track_id
-                            self.unique_crossed_ids.add(tid)
                             label, score = self.track_labels.get(tid, ("object", 0.0))
+
+                            # OBJECT-ONLY MODE: Never count person crossings, never record person events, never save person snapshots
+                            if self.target_mode == "objects_only" and (label == "person" or getattr(track_obj, "class_id", -1) == 0):
+                                continue
+
+                            self.unique_crossed_ids.add(tid)
                             box = track_obj.box.astype(int)
 
-                            # Update category occurrences
+                            # Extract clean object crop for visual matching & enrolment
+                            crop_img, crop_url = self._save_crop(frame, tid, direction, box)
+
+                            # Match object crop against enrolled customer products in belt_items.db
+                            p_id, p_name, sim, status, angle = self.match_product(crop_img)
+
+                            # Update category occurrences (generic AI detection class)
                             cat_entry = self.category_counts.setdefault(label, {"in": 0, "out": 0, "total": 0})
                             cat_entry[direction] += 1
                             cat_entry["total"] += 1
 
-                            # Save evidence snapshot with blue box encircling the object
-                            snap_url = self._save_snapshot(frame, tid, label, direction, box=box)
+                            # Update product occurrences (customer product identity)
+                            prod_key = p_name if status == "matched" else "Untagged"
+                            prod_entry = self.product_counts.setdefault(prod_key, {
+                                "in": 0,
+                                "out": 0,
+                                "total": 0,
+                                "product_id": p_id,
+                                "status": status,
+                                "ai_class": label,
+                            })
+                            prod_entry[direction] += 1
+                            prod_entry["total"] += 1
+
+                            # Save evidence snapshot (Green box for matched product, Blue for untagged)
+                            snap_url = self._save_snapshot(
+                                frame, tid, label, direction, box=box,
+                                product_name=p_name, match_status=status, match_similarity=sim
+                            )
 
                             # Persist every event immediately to SQLite database
-                            self._record_event_db(tid, label, direction, score, box.tolist(), snap_url)
+                            self._record_event_db(
+                                tid, label, direction, score, box.tolist(), snap_url,
+                                product_id=p_id, product_name=p_name, match_similarity=sim,
+                                match_status=status, matched_angle=angle, crop_path=crop_url
+                            )
 
                             event = {
                                 "track_id": tid,
@@ -611,11 +878,19 @@ class TestModeRunner:
                                 "direction": direction,
                                 "time": datetime.now().strftime("%H:%M:%S"),
                                 "snapshot": snap_url,
+                                "crop": crop_url,
+                                "product_id": p_id,
+                                "product_name": p_name,
+                                "match_status": status,
+                                "similarity": sim,
                             }
                             self.recent_crossings.append(event)
-                            self.last_crossing_banner = f"CROSSING: #{tid} {label.upper()} -> {direction.upper()}"
+                            if status == "matched":
+                                self.last_crossing_banner = f"CROSSED: #{tid} {p_name.upper()} ({label.upper()}) -> {direction.upper()} ({sim:.2f})"
+                            else:
+                                self.last_crossing_banner = f"CROSSED: #{tid} [UNTAGGED {label.upper()}] -> {direction.upper()}"
                             self.last_crossing_time = now
-                            log.info(f"Validated crossing: #{tid} ({label}) {direction} [snap: {snap_url}]")
+                            log.info(f"Validated crossing: #{tid} ({label} -> {p_name} [{status}]) {direction} [snap: {snap_url}]")
 
                 # Draw Visualizations on Frame
                 annotated = frame.copy()
@@ -632,8 +907,12 @@ class TestModeRunner:
                     if not (is_crossed or is_crossing):
                         continue
 
-                    x1, y1, x2, y2 = t.box.astype(int)
                     label, score = self.track_labels.get(t.track_id, ("object", 0.0))
+                    # In Object-Only mode, do not draw crossing blue boxes or badges on people
+                    if self.target_mode == "objects_only" and (label == "person" or getattr(t, "class_id", -1) == 0):
+                        continue
+
+                    x1, y1, x2, y2 = t.box.astype(int)
                     blue_color = (255, 120, 0)  # Bright Blue in BGR
 
                     # Encircle with prominent blue box
@@ -664,11 +943,12 @@ class TestModeRunner:
 
                 # HUD Overlay
                 stats = self.get_stats()
+                model_name = stats.get("model", "YOLOX").replace("object_detection_", "").replace("_2022nov.onnx", "").upper()
                 hud_lines = [
-                    "TEST MODE - AI Object Detection & Line Counting",
+                    f"TEST MODE - {model_name} ({stats.get('input_size', 416)}p, stride {stats.get('frame_stride', 2)}) | Target: {stats.get('target_mode', 'objects_only').replace('_', ' ').title()}",
                     f"Unique Objects Counted: {stats['unique']}  |  Total Crossings: {stats['total']}",
                     f"Direction IN (A->B): {stats['in']}   |   OUT (B->A): {stats['out']}",
-                    f"Active Tracks: {stats['active_tracks']}   |   FPS: {stats['fps']:.1f} (det: {stats['det_fps']:.1f})",
+                    f"Active: {stats['active_tracks']} tracks, {stats.get('active_detections', 0)} dets | FPS: {stats['fps']:.1f} (det: {stats['det_fps']:.1f}, {stats.get('det_latency_ms', 0):.0f}ms)",
                 ]
 
                 # Flash crossing banner
@@ -735,7 +1015,13 @@ def main(argv: list[str] | None = None) -> int:
         conf_floor=args.conf,
         input_size=args.input_size,
     )
-    tracker = MultiObjectTracker(high_threshold=0.35, low_threshold=0.15, min_hits=2, max_age_seconds=1.5)
+    tracker = MultiObjectTracker(
+        high_threshold=0.35,
+        low_threshold=0.15,
+        min_hits=2,
+        max_age_seconds=1.5,
+        class_aware=True,
+    )
     counter = MovableCrossingCounter(
         line=counting_line,
         min_hits=3,

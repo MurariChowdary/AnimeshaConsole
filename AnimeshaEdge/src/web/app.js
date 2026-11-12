@@ -432,6 +432,8 @@ function renderShell() {
 
           <div class="spacer"></div>
 
+          <button class="btn ghost sm" id="topbarRefreshBtn" title="Refresh console & data" style="gap:6px;margin-right:4px">${icon("refresh")}<span>Refresh</span></button>
+
           <span class="pill" id="clockPill">${icon("clock")}<span></span></span>
 
           <button class="btn ghost icon-only" id="themeBtn" title="Light / dark">${icon("moon")}</button>
@@ -445,6 +447,10 @@ function renderShell() {
       </div>
 
     </div>`;
+
+  $("#topbarRefreshBtn").onclick = () => {
+    location.reload();
+  };
 
   $("#themeBtn").onclick = () => {
 
@@ -2640,7 +2646,7 @@ function downloadCsv(name, rows) {
 
 // --------------------------------------------------- enrol item tag dialog
 
-function enrolItemDialog(initialTag = "", initialGroupId = null, onDone) {
+function enrolItemDialog(initialTag = "", initialGroupId = null, onDone, initialCropUrl = null) {
 
   let tag = initialTag || "";
 
@@ -3147,6 +3153,28 @@ function enrolItemDialog(initialTag = "", initialGroupId = null, onDone) {
   };
 
   renderCollection();
+
+  if (initialCropUrl) {
+    const rawUrl = initialCropUrl.startsWith("/media?") ? initialCropUrl : `/media?path=${initialCropUrl}`;
+    fileStatus.textContent = "Test mode crossing crop";
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      activeImg = img;
+      activeDataUrl = rawUrl;
+      stageImg.src = rawUrl;
+      stageContainer.style.display = "block";
+      fullBoxBtn.style.display = "inline-block";
+      box = { x: 0, y: 0, w: 1, h: 1 };
+      setTimeout(() => {
+        updateCropDisplay();
+        if (!positions.length) {
+          addPosBtn.click();
+        }
+      }, 50);
+    };
+    img.src = rawUrl;
+  }
 
 }
 
@@ -3743,6 +3771,8 @@ PAGES.activity = async (el) => {
     let eventPage = 1;
     let eventLimit = 10;
     let filterCategory = "";
+    let filterProduct = "";
+    let filterStatus = "";
     let filterDirection = "";
     let filterSearch = "";
     let sortOrder = "desc";
@@ -3781,6 +3811,7 @@ PAGES.activity = async (el) => {
         <div class="tabs" style="margin-top:14px;margin-bottom:16px">
           <button class="${activeTab === "live" ? "on" : ""}" data-tab-nav="live">${icon("video")}Live Monitor & Stream</button>
           <button class="${activeTab === "items" ? "on" : ""}" data-tab-nav="items">${icon("box")}Tracked Items & Activities</button>
+          <button class="${activeTab === "config" ? "on" : ""}" data-tab-nav="config">${icon("sliders")}AI Configuration & Experiments</button>
         </div>
 
         <div id="testTabBody"></div>
@@ -4014,71 +4045,681 @@ PAGES.activity = async (el) => {
 
         await loadItemsTiles();
         await loadEventsTable();
+      } else if (activeTab === "config") {
+        await renderConfigTab();
       }
     };
 
-    // Load and render Item Category Cards (similar to PAGES.items)
+    const updateConfigTelemetry = (counts) => {
+      if (!counts) return;
+      const elFps = $("#telDetFps", el);
+      const elFpsSub = $("#telFpsSub", el);
+      const elLat = $("#telLatency", el);
+      const elDets = $("#telDets", el);
+      const elTracks = $("#telTracks", el);
+      if (elFps) elFps.textContent = `${(counts.det_fps || 0).toFixed(1)} fps`;
+      if (elFpsSub) elFpsSub.textContent = `Pipeline: ${(counts.fps || 0).toFixed(1)} fps`;
+      if (elLat) elLat.textContent = `${Math.round(counts.det_latency_ms || 0)} ms`;
+      if (elDets) elDets.textContent = counts.active_detections ?? 0;
+      if (elTracks) elTracks.textContent = counts.active_tracks ?? 0;
+    };
+
+    const renderConfigTab = async () => {
+      const container = $("#testTabBody", el);
+      if (!container) return;
+
+      container.innerHTML = `<div class="muted small" style="padding:32px;text-align:center">Loading AI Configuration & Experiment Profiles...</div>`;
+
+      let fullState;
+      let serviceRestartNeeded = false;
+      try {
+        fullState = await api("/api/test/config");
+      } catch (err) {
+        serviceRestartNeeded = true;
+        fullState = {
+          active_config: {
+            model: { selected_file: "object_detection_yolox_2022nov.onnx", architecture: "yolox", device: "cpu" },
+            detection: { target_mode: "objects_only", input_size: 416, confidence_floor: 0.25, nms_threshold: 0.45, frame_stride: 2, allowed_classes: ["box / package", "bottle", "mobile phone", "book", "person"] },
+            roi: { enabled: false, polygon: [] },
+            tracking: { class_aware: true, high_threshold: 0.35, low_threshold: 0.15, min_hits: 2, max_age_seconds: 1.5 },
+            motion: { enabled: false },
+            crossing: { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 }
+          },
+          available_models: [
+            {
+              filename: "object_detection_yolox_2022nov.onnx",
+              display_label: "object_detection_yolox_2022nov.onnx (YOLOX · COCO · 35.8 MB) - Object (Recommended)",
+              family: "YOLOX",
+              dataset: "COCO Pretrained",
+              size_mb: 35.8,
+              role: "Object",
+              recommended: true
+            }
+          ],
+          profiles: [
+            "Baseline YOLOX (416p) - Object (Recommended)",
+            "High-Res YOLOX (640p) - Object",
+            "Small Object Focus (960p) - Object"
+          ]
+        };
+      }
+
+      try {
+        const cfg = fullState.active_config || {};
+        const models = fullState.available_models || [];
+        const profiles = fullState.profiles || [];
+        const det = cfg.detection || {};
+        const mod = cfg.model || {};
+        const trk = cfg.tracking || {};
+        const mot = cfg.motion || {};
+
+        let activeTargetMode = det.target_mode || "objects_only";
+        let activeRes = det.input_size || 416;
+        let activeStride = det.frame_stride || 2;
+
+        container.innerHTML = `
+          <div class="stack" style="gap:20px;max-width:1100px;margin:0 auto">
+            ${serviceRestartNeeded ? `
+              <div class="callout warn" style="margin-bottom:4px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.08);padding:14px 16px;border-radius:8px">
+                <div class="row gap-xs" style="align-items:flex-start">
+                  ${icon("alert")}
+                  <div>
+                    <strong style="color:#fbbf24">Service Restart Required for Live API:</strong>
+                    <div class="small muted" style="margin-top:2px">
+                      The <strong>Animesha Edge Server</strong> background service has been running continuously since Nov 9. To activate the new backend endpoints, open <strong>services.msc</strong> &rarr; right-click <strong>Animesha Edge Server</strong> &rarr; click <strong>Restart</strong>.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ` : ""}
+
+            <!-- Header Banner -->
+            <div class="card" style="padding:18px 22px;background:linear-gradient(135deg, rgba(79,70,229,0.08) 0%, rgba(59,130,246,0.04) 100%);border-color:rgba(99,102,241,0.25)">
+              <div class="row" style="flex-wrap:wrap;gap:16px;align-items:center">
+                <div style="flex:1;min-width:260px">
+                  <div class="row gap-xs" style="align-items:center">
+                    <span class="badge" style="background:#4f46e5;color:#fff;font-weight:600">Experimental AI Lab</span>
+                    <span class="badge glass">Decoupled from Production</span>
+                  </div>
+                  <h2 style="margin:6px 0 2px 0;font-size:20px">AI Configuration & Experimentation Panel</h2>
+                  <p class="small muted" style="margin:0">Hot-swap AI models, test high resolutions (640p/960p), and tune tracking thresholds directly in runtime without editing code.</p>
+                </div>
+                <div class="row gap-xs" style="align-items:center;flex-wrap:wrap">
+                  <div class="row gap-xs" style="margin-right:4px">
+                    <span class="small muted">Profile:</span>
+                    <select id="cfgProfileDropdown" class="input sm" style="min-width:150px">
+                      ${profiles.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join("")}
+                    </select>
+                  </div>
+                  <button id="btnLoadProfile" class="btn sm ghost" title="Load selected profile">${icon("upload")}Load</button>
+                  <button id="btnSaveNewProfile" class="btn sm ghost" title="Save profile as...">${icon("save")}Save As</button>
+                  <button id="btnResetDefaults" class="btn sm ghost" title="Reset all fields to defaults">${icon("refresh")}Reset</button>
+                  <button id="btnApplyConfig" class="btn sm primary" title="Apply configuration & hot-reload">${icon("check")}Apply Changes</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Telemetry Card -->
+            <div class="card" style="padding:16px 20px">
+              <div class="card-head" style="padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--border)">
+                <div class="row gap-xs" style="align-items:center">
+                  <span class="badge green">● Live Runtime Telemetry</span>
+                  <span class="small muted">Performance metrics of the running test pipeline</span>
+                </div>
+                <span id="telemetryModelBadge" class="badge brand">${esc(mod.selected_file || "YOLOX")}</span>
+              </div>
+              <div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit, minmax(170px, 1fr));gap:12px">
+                <div class="card stat-card" style="padding:10px 14px;background:rgba(255,255,255,0.02)">
+                  <div class="small muted">INFERENCE FPS</div>
+                  <div id="telDetFps" style="font-size:22px;font-weight:700;color:#38bdf8;margin-top:2px">0.0 fps</div>
+                  <div class="small muted" id="telFpsSub">Pipeline: 0.0 fps</div>
+                </div>
+                <div class="card stat-card" style="padding:10px 14px;background:rgba(255,255,255,0.02)">
+                  <div class="small muted">INFERENCE LATENCY</div>
+                  <div id="telLatency" style="font-size:22px;font-weight:700;color:#a78bfa;margin-top:2px">0 ms</div>
+                  <div class="small muted">Time per frame</div>
+                </div>
+                <div class="card stat-card" style="padding:10px 14px;background:rgba(255,255,255,0.02)">
+                  <div class="small muted">ACTIVE DETECTIONS</div>
+                  <div id="telDets" style="font-size:22px;font-weight:700;color:#34d399;margin-top:2px">0</div>
+                  <div class="small muted">AI objects in frame</div>
+                </div>
+                <div class="card stat-card" style="padding:10px 14px;background:rgba(255,255,255,0.02)">
+                  <div class="small muted">ACTIVE TRACKS</div>
+                  <div id="telTracks" style="font-size:22px;font-weight:700;color:#fbbf24;margin-top:2px">0</div>
+                  <div class="small muted">ByteTrack instances</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Main Config Grid -->
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+              <!-- Left Column: Model & Resolution -->
+              <div class="stack" style="gap:20px">
+                <!-- Card 1: Model Selection -->
+                <div class="card">
+                  <div class="card-head">
+                    <h2>${icon("cpu")} 1. Detection Model & Weights</h2>
+                  </div>
+                  <div class="card-body stack" style="gap:14px">
+                    <label class="stack gap-xs">
+                      <span class="small bold">Select Installed Weights:</span>
+                      <select id="cfgModelSelect" class="input">
+                        ${models.map(m => `
+                          <option value="${esc(m.filename)}" ${m.filename === mod.selected_file ? "selected" : ""}>
+                            ${esc(m.display_label || `${m.filename} (${m.family} · ${m.dataset}) - ${m.role || "Object"}`)}
+                          </option>
+                        `).join("")}
+                      </select>
+                      <span class="small muted">Models discovered in <code>models/</code>. Drop custom logistics weights anytime.</span>
+                    </label>
+
+                    <!-- Model Capabilities & Logistics Note -->
+                    <div style="background:rgba(99,102,241,0.06);border:1px solid rgba(99,102,241,0.25);border-radius:6px;padding:10px 12px">
+                      <div class="row gap-xs" style="align-items:center;margin-bottom:4px">
+                        <strong style="font-size:12px;color:#a5b4fc">Model Capabilities & Class Mapping:</strong>
+                        <span class="badge brand" style="font-size:10px">COCO-80</span>
+                      </div>
+                      <div class="small muted" style="font-size:11px;line-height:1.4">
+                        &bull; <strong>Mapped to Package:</strong> <code>suitcase</code>, <code>book</code>, <code>backpack</code>, <code>handbag</code><br>
+                        &bull; <strong>Direct Physical Objects:</strong> <code>bottle</code>, <code>mobile phone</code>, <code>laptop</code>, <code>sports ball</code><br>
+                        &bull; <strong>Important Limitation:</strong> COCO has no dedicated cardboard box class. Drop custom logistics weights (e.g. <code>logistics_yolo.onnx</code>) into <code>models/</code> for generic industrial brown boxes.
+                      </div>
+                    </div>
+
+                    <div class="row gap" style="margin-top:2px;align-items:center;background:var(--surface-2);padding:10px 12px;border-radius:6px">
+                      <span class="small muted">Inference Engine:</span>
+                      <span class="badge glass">OpenCV DNN (C++ Native)</span>
+                      <span class="right"></span>
+                      <span class="small muted">Acceleration:</span>
+                      <span class="badge brand">CPU / DirectML</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 2: Resolution & Frame Stride -->
+                <div class="card">
+                  <div class="card-head">
+                    <h2>${icon("maximize")} 2. Input Resolution & Stride</h2>
+                  </div>
+                  <div class="card-body stack" style="gap:16px">
+                    <div>
+                      <div class="small bold" style="margin-bottom:6px">Inference Input Resolution:</div>
+                      <div class="row gap-xs" id="cfgResPills">
+                        ${[
+                          { r: 416, label: "416p (Recommended)" },
+                          { r: 640, label: "640p" },
+                          { r: 960, label: "960p" },
+                          { r: 1280, label: "1280p" }
+                        ].map(item => `
+                          <button type="button" class="btn sm ${item.r === activeRes ? "primary" : "ghost"}" data-res="${item.r}" style="flex:1">
+                            ${item.label}
+                          </button>
+                        `).join("")}
+                      </div>
+                      <span class="small muted" style="display:block;margin-top:6px">
+                        &bull; <strong>416p (Recommended)</strong>: Baseline speed (220ms, tested and verified)<br>
+                        &bull; <strong>640p</strong>: Higher accuracy for carried packages and clear edges<br>
+                        &bull; <strong>960p / 1280p</strong>: Small handheld items and fine-grained inspection
+                      </span>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border);padding-top:12px">
+                      <div class="small bold" style="margin-bottom:6px">Inference Frequency (Frame Stride):</div>
+                      <div class="row gap-xs" id="cfgStridePills">
+                        ${[
+                          { s: 1, label: "Every Frame (1x)" },
+                          { s: 2, label: "Every 2nd Frame (2x) (Recommended)" },
+                          { s: 3, label: "Every 3rd Frame (3x)" }
+                        ].map(st => `
+                          <button type="button" class="btn sm ${activeStride === st.s ? "primary" : "ghost"}" data-stride="${st.s}" style="flex:1;text-align:center">
+                            ${st.label}
+                          </button>
+                        `).join("")}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Column: Confidence & Tracking -->
+              <div class="stack" style="gap:20px">
+                <!-- Card 3: Confidence & Suppression -->
+                <div class="card">
+                  <div class="card-head">
+                    <h2>${icon("sliders")} 3. Detection Thresholds & Classes</h2>
+                  </div>
+                  <div class="card-body stack" style="gap:16px">
+                    <!-- Object-Only Mode Toggle -->
+                    <div>
+                      <span class="small bold">Virtual Line Counting Target:</span>
+                      <div class="row gap-xs" style="margin-top:6px" id="cfgTargetModePills">
+                        <button type="button" class="btn sm ${(activeTargetMode !== "all_entities") ? "primary" : "ghost"}" data-target-mode="objects_only" style="flex:1">
+                          Objects Only (Exclude People) (Recommended)
+                        </button>
+                        <button type="button" class="btn sm ${(activeTargetMode === "all_entities") ? "primary" : "ghost"}" data-target-mode="all_entities" style="flex:1">
+                          All Entities (Objects + People)
+                        </button>
+                      </div>
+                      <div class="small muted" style="margin-top:4px">
+                        &bull; <strong>Objects Only</strong>: People are detected for full-frame spatial context but <em>NEVER</em> trigger object counts or snapshots. Carried boxes/bottles are tracked and counted independently.
+                      </div>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border);padding-top:12px">
+                      <div class="row">
+                        <span class="small bold">Confidence Threshold:</span>
+                        <span class="right"></span>
+                        <span id="cfgConfBadge" class="badge brand" style="font-size:13px">${Math.round((det.confidence_floor || 0.25) * 100)}%</span>
+                      </div>
+                      <input type="range" id="cfgConfSlider" min="10" max="90" step="5" value="${Math.round((det.confidence_floor || 0.25) * 100)}" style="width:100%;margin-top:8px">
+                      <div class="row small muted">
+                        <span>10% (Sensitive)</span>
+                        <span class="right"></span>
+                        <span>90% (Strict)</span>
+                      </div>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border);padding-top:12px">
+                      <div class="row">
+                        <span class="small bold">NMS IoU Suppression:</span>
+                        <span class="badge green" style="font-size:10px;margin-left:6px">Per-Class NMS Active</span>
+                        <span class="right"></span>
+                        <span id="cfgNmsBadge" class="badge glass" style="font-size:13px">${Math.round((det.nms_threshold || 0.45) * 100)}%</span>
+                      </div>
+                      <input type="range" id="cfgNmsSlider" min="20" max="75" step="5" value="${Math.round((det.nms_threshold || 0.45) * 100)}" style="width:100%;margin-top:8px">
+                      <div class="small muted" style="margin-top:2px">
+                        Class-aware NMS ensures person bounding boxes cannot suppress or absorb carried objects.
+                      </div>
+                    </div>
+
+                    <div style="border-top:1px solid var(--border);padding-top:12px">
+                      <span class="small bold">Active Target Classes:</span>
+                      <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+                        ${["box / package", "bottle", "mobile phone", "book", "person"].map(cls => `
+                          <label class="row gap-xs" style="cursor:pointer;font-size:13px">
+                            <input type="checkbox" class="cfg-class-cb" value="${cls}" ${(det.allowed_classes || []).includes(cls) ? "checked" : ""}>
+                            <span>${esc(cls)}</span>
+                          </label>
+                        `).join("")}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Card 4: Tracking & Motion Assistance -->
+                <div class="card">
+                  <div class="card-head">
+                    <h2>${icon("activity")} 4. Class-Aware Tracking & Motion</h2>
+                  </div>
+                  <div class="card-body stack" style="gap:14px">
+                    <label class="row gap-xs" style="align-items:flex-start;cursor:pointer">
+                      <input type="checkbox" id="cfgClassAware" ${trk.class_aware !== false ? "checked" : ""} style="margin-top:3px">
+                      <div>
+                        <strong style="font-size:13px">Class-Aware Track Association (Recommended)</strong>
+                        <div class="small muted">Penalizes and strictly rejects cross-class identity switches (e.g. prevents moving person tracks from snapping onto stationary package boxes).</div>
+                      </div>
+                    </label>
+
+                    <label class="row gap-xs" style="align-items:flex-start;cursor:pointer;border-top:1px solid var(--border);padding-top:10px">
+                      <input type="checkbox" id="cfgMotionEnabled" ${mot.enabled ? "checked" : ""} style="margin-top:3px">
+                      <div>
+                        <strong style="font-size:13px">MOG2 Motion Analysis Assistance</strong>
+                        <div class="small muted">Foreground activity verification only. <em>Never promotes unmatched motion blobs to package identities.</em></div>
+                      </div>
+                    </label>
+
+                    <div class="row gap" style="border-top:1px solid var(--border);padding-top:10px;align-items:center">
+                      <div style="flex:1">
+                        <span class="small bold">Track Memory Buffer:</span>
+                        <div class="small muted">Retain coasting tracks (sec)</div>
+                      </div>
+                      <select id="cfgTrackAge" class="input sm" style="width:90px">
+                        <option value="0.8" ${trk.max_age_seconds === 0.8 ? "selected" : ""}>0.8s</option>
+                        <option value="1.2" ${trk.max_age_seconds === 1.2 ? "selected" : ""}>1.2s</option>
+                        <option value="1.5" ${trk.max_age_seconds === 1.5 || !trk.max_age_seconds ? "selected" : ""}>1.5s (Recommended)</option>
+                        <option value="2.0" ${trk.max_age_seconds === 2.0 ? "selected" : ""}>2.0s</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="small muted" style="text-align:center;padding:12px 0 24px 0">
+              Changes applied above are hot-reloaded into the running test runner within 500ms without restarting the service.
+            </div>
+          </div>
+        `;
+
+        // Event bindings
+        const confSlider = $("#cfgConfSlider", container);
+        const confBadge = $("#cfgConfBadge", container);
+        if (confSlider && confBadge) {
+          confSlider.oninput = () => { confBadge.textContent = `${confSlider.value}%`; };
+        }
+
+        const nmsSlider = $("#cfgNmsSlider", container);
+        const nmsBadge = $("#cfgNmsBadge", container);
+        if (nmsSlider && nmsBadge) {
+          nmsSlider.oninput = () => { nmsBadge.textContent = `${nmsSlider.value}%`; };
+        }
+
+        // Resolution pills
+        $$("#cfgResPills button", container).forEach(btn => {
+          btn.onclick = () => {
+            $$("#cfgResPills button", container).forEach(b => {
+              b.classList.remove("primary");
+              b.classList.add("ghost");
+            });
+            btn.classList.add("primary");
+            btn.classList.remove("ghost");
+            activeRes = parseInt(btn.dataset.res, 10);
+          };
+        });
+
+        // Target mode pills
+        $$("#cfgTargetModePills button", container).forEach(btn => {
+          btn.onclick = () => {
+            $$("#cfgTargetModePills button", container).forEach(b => {
+              b.classList.remove("primary");
+              b.classList.add("ghost");
+            });
+            btn.classList.add("primary");
+            btn.classList.remove("ghost");
+            activeTargetMode = btn.dataset.targetMode;
+          };
+        });
+
+        // Stride pills
+        $$("#cfgStridePills button", container).forEach(btn => {
+          btn.onclick = () => {
+            $$("#cfgStridePills button", container).forEach(b => {
+              b.classList.remove("primary");
+              b.classList.add("ghost");
+            });
+            btn.classList.add("primary");
+            btn.classList.remove("ghost");
+            activeStride = parseInt(btn.dataset.stride, 10);
+          };
+        });
+
+        const collectConfig = () => {
+          return {
+            model: {
+              selected_file: $("#cfgModelSelect", container).value,
+              architecture: "yolox",
+              device: "cpu",
+            },
+            detection: {
+              target_mode: activeTargetMode,
+              input_size: activeRes,
+              confidence_floor: parseFloat($("#cfgConfSlider", container).value) / 100.0,
+              nms_threshold: parseFloat($("#cfgNmsSlider", container).value) / 100.0,
+              frame_stride: activeStride,
+              allowed_classes: Array.from($$(".cfg-class-cb:checked", container)).map(cb => cb.value),
+            },
+            roi: cfg.roi || { enabled: false, polygon: [] },
+            tracking: {
+              class_aware: $("#cfgClassAware", container).checked,
+              high_threshold: 0.35,
+              low_threshold: 0.15,
+              min_hits: 2,
+              max_age_seconds: parseFloat($("#cfgTrackAge", container).value),
+            },
+            motion: {
+              enabled: $("#cfgMotionEnabled", container).checked,
+            },
+            crossing: cfg.crossing || { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 },
+          };
+        };
+
+        // Apply config
+        $("#btnApplyConfig", container).onclick = async (e) => {
+          const btn = e.currentTarget;
+          busy(btn, true, "Applying");
+          try {
+            const newCfg = collectConfig();
+            await api("/api/test/config", { config: newCfg });
+            toast("AI Configuration hot-reloaded successfully!");
+          } catch (err) {
+            toast("To enable live hot-reloading, please restart 'Animesha Edge Server' in services.msc (" + err.message + ")", "bad");
+          } finally {
+            busy(btn, false);
+          }
+        };
+
+        // Load Profile
+        $("#btnLoadProfile", container).onclick = async (e) => {
+          const profName = $("#cfgProfileDropdown", container).value;
+          if (!profName) return;
+          const btn = e.currentTarget;
+          busy(btn, true, "Loading");
+          try {
+            await api("/api/test/profiles/load", { name: profName });
+            toast(`Profile '${profName}' loaded and applied!`);
+            await renderConfigTab();
+          } catch (err) {
+            toast(err.message, "bad");
+          } finally {
+            busy(btn, false);
+          }
+        };
+
+        // Save New Profile
+        $("#btnSaveNewProfile", container).onclick = async (e) => {
+          const name = prompt("Enter a name for this experiment profile (e.g. 'High-Res YOLOX 640p'):");
+          if (!name || !name.trim()) return;
+          const btn = e.currentTarget;
+          busy(btn, true, "Saving");
+          try {
+            const newCfg = collectConfig();
+            await api("/api/test/profiles/save", { name: name.trim(), config: newCfg });
+            toast(`Profile '${name.trim()}' saved!`);
+            await renderConfigTab();
+          } catch (err) {
+            toast(err.message, "bad");
+          } finally {
+            busy(btn, false);
+          }
+        };
+
+        // Reset to Defaults
+        $("#btnResetDefaults", container).onclick = async () => {
+          if (!confirm("Reset all test parameters to default baseline (YOLOX 416p)?")) return;
+          try {
+            await api("/api/test/profiles/load", { name: "Baseline YOLOX (416p)" });
+            toast("Reset to default baseline!");
+            await renderConfigTab();
+          } catch (err) {
+            toast(err.message, "bad");
+          }
+        };
+
+      } catch (err) {
+        container.innerHTML = `<div class="callout bad" style="margin:20px">${esc(err.message)}</div>`;
+      }
+    };
+
+    // Load and render Item Category Cards & Enrolled Products
     const loadItemsTiles = async () => {
       const container = $("#testItemsTiles", el);
       if (!container) return;
       try {
-        const { items } = await api("/api/test/items");
-        if (!items || !items.length) {
+        const data = await api("/api/test/items");
+        const products = data.products || [];
+        const items = data.items || [];
+        const untaggedList = data.untagged || [];
+        const total = data.total_events || 0;
+        const matchedCnt = data.matched_count || 0;
+        const untaggedCnt = data.untagged_count || 0;
+
+        if (!total && !products.length && !items.length) {
           container.innerHTML = `<div class="empty muted small" style="padding:32px;text-align:center;grid-column:1/-1">No items have been counted yet. Start test mode to track and detect packages crossing the line.</div>`;
           return;
         }
 
-        container.innerHTML = items.map((it) => {
-          const sampleImg = it.latest_snapshot ? media(it.latest_snapshot) : "";
-          const isSelected = filterCategory === it.label;
-          return `
-            <div class="card tile ${isSelected ? "selected" : ""}" data-item-label="${esc(it.label)}" style="cursor:pointer;transition:border-color 0.2s,transform 0.2s;${isSelected ? "border:2px solid #6366f1;background:rgba(99,102,241,0.06)" : ""}">
-              <div class="pic" style="aspect-ratio:1.2;background:var(--surface-3);position:relative;overflow:hidden">
-                ${sampleImg ? `<img src="${sampleImg}" loading="lazy" onerror="this.remove()" title="Click to view full screen" data-zoom-img>` : ""}
-                <div class="ph">${icon("box")}</div>
-                <div class="tl"><span class="badge ${it.total > 0 ? "brand" : "muted"}">${esc(it.label)}</span></div>
-                <div class="tr"><span class="badge" style="background:rgba(15,23,42,0.8);color:#fff;backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.18);font-size:11.5px">${it.total} total</span></div>
-                ${sampleImg ? `<button type="button" class="btn sm icon-only pic-zoom-btn" data-zoom-btn title="View full screen snapshot">${icon("expand")}</button>` : ""}
-              </div>
-              <div class="info" style="padding:12px 14px">
-                <div class="t" style="font-weight:650;font-size:15px">${esc(it.label)}</div>
-                <div class="stats" style="margin-top:6px;display:flex;gap:12px;font-size:13px">
-                  <span><b style="color:#4ade80">${it.in}</b> in</span>
-                  <span><b style="color:#38bdf8">${it.out}</b> out</span>
-                  <span><b>${it.total}</b> total</span>
+        let html = `
+          <!-- Summary Metrics Banner -->
+          <div style="grid-column:1/-1;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:12px 16px;display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+            <div>
+              <span class="small muted">Total Traversed Items:</span>
+              <strong style="margin-left:6px;font-size:16px">${total}</strong>
+            </div>
+            <div style="height:20px;width:1px;background:var(--border)"></div>
+            <div>
+              <span class="small muted">Matched Enrolled Products:</span>
+              <span class="badge green" style="margin-left:6px;font-size:12px">● ${matchedCnt} Matched</span>
+            </div>
+            <div style="height:20px;width:1px;background:var(--border)"></div>
+            <div>
+              <span class="small muted">Untagged Objects:</span>
+              <span class="badge warn" style="margin-left:6px;font-size:12px">▲ ${untaggedCnt} Untagged</span>
+            </div>
+            <span class="right"></span>
+            <button class="btn sm primary" id="btnEnrolFromTest" style="font-size:12px">${icon("plus")} Enrol New Product Tag</button>
+          </div>
+        `;
+
+        // 1. Enrolled Customer Products & Untagged Cards
+        if (products.length) {
+          html += `
+            <div style="grid-column:1/-1;margin-top:10px;margin-bottom:4px">
+              <h3 style="font-size:15px;margin:0;font-weight:650">Customer Products & Inventory Count</h3>
+              <div class="sub muted small">Physical objects matched against customer enrolled items and multi-angle tags.</div>
+            </div>
+          `;
+          html += products.map((p) => {
+            const isUntagged = p.name === "Untagged" || p.status === "untagged";
+            const sampleImg = p.latest_crop ? media(p.latest_crop) : (p.latest_snapshot ? media(p.latest_snapshot) : "");
+            const isSelected = filterProduct === p.name;
+            const badgeClass = isUntagged ? "warn" : "green";
+            const badgeText = isUntagged ? "Untagged" : "Enrolled Product";
+
+            return `
+              <div class="card tile ${isSelected ? "selected" : ""}" data-product-name="${esc(p.name)}" style="cursor:pointer;transition:border-color 0.2s,transform 0.2s;${isSelected ? "border:2px solid #10b981;background:rgba(16,185,129,0.06)" : ""}">
+                <div class="pic" style="aspect-ratio:1.2;background:var(--surface-3);position:relative;overflow:hidden">
+                  ${sampleImg ? `<img src="${sampleImg}" loading="lazy" onerror="this.remove()" title="Click to view full screen" data-zoom-img>` : ""}
+                  <div class="ph">${icon("box")}</div>
+                  <div class="tl"><span class="badge ${badgeClass}">${badgeText}</span></div>
+                  <div class="tr"><span class="badge" style="background:rgba(15,23,42,0.8);color:#fff;backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.18);font-size:11.5px">${p.total} total</span></div>
+                  ${sampleImg ? `<button type="button" class="btn sm icon-only pic-zoom-btn" data-zoom-btn title="View full screen snapshot">${icon("expand")}</button>` : ""}
                 </div>
-                <div class="s muted small" style="margin-top:6px">Last seen ${ago(it.last_seen)}</div>
+                <div class="info" style="padding:12px 14px">
+                  <div class="t" style="font-weight:700;font-size:15px;color:${isUntagged ? "#f59e0b" : "#34d399"}">${esc(p.name)}</div>
+                  <div class="stats" style="margin-top:6px;display:flex;gap:12px;font-size:13px">
+                    <span><b style="color:#4ade80">${p.in}</b> in</span>
+                    <span><b style="color:#38bdf8">${p.out}</b> out</span>
+                    <span><b style="color:#a78bfa">${p.net ?? (p.in - p.out)}</b> net</span>
+                  </div>
+                  <div class="s muted small" style="margin-top:6px">Last seen ${ago(p.last_seen)}</div>
+                </div>
+                <div class="acts" style="padding:0 14px 14px">
+                  <button class="btn sm ${isSelected ? "primary" : "ghost"} filter-prod-btn" style="width:100%">${isSelected ? icon("check") + "Filtering Crossings" : "Filter Crossings (" + p.total + ")"}</button>
+                </div>
               </div>
-              <div class="acts" style="padding:0 14px 14px">
-                <button class="btn sm ${isSelected ? "primary" : "ghost"} filter-item-btn" style="width:100%">${isSelected ? icon("check") + "Showing Activities" : "Filter Activities (" + it.total + ")"}</button>
+            `;
+          }).join("");
+        }
+
+        // 2. Untagged Captured Crops (1-Click Enrolment Strip)
+        if (untaggedList.length) {
+          html += `
+            <div style="grid-column:1/-1;margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
+              <div class="row between wrap" style="align-items:center;margin-bottom:8px">
+                <div>
+                  <h3 style="font-size:15px;margin:0;font-weight:650">Untagged Objects Captured (1-Click Enrolment)</h3>
+                  <div class="sub muted small">These physical items crossed the line but didn't match any enrolled product. Click "Enrol Tag" to register them into your inventory.</div>
+                </div>
+                <span class="badge warn">${untaggedList.length} recent untagged</span>
+              </div>
+              <div class="row wrap gap" style="margin-top:10px">
+                ${untaggedList.slice(0, 8).map(u => `
+                  <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:8px;display:flex;flex-direction:column;align-items:center;width:140px;gap:6px">
+                    <img src="${media(u.crop || u.snapshot)}" style="width:120px;height:90px;object-fit:cover;border-radius:6px;cursor:pointer" onclick="openImageViewer({src:'${media(u.snapshot || u.crop)}', title:'Untagged Object #${u.track_id}', sub:'AI Class: ${u.label}'})" title="Click to view">
+                    <span class="badge glass" style="font-size:11px">#${u.track_id} ${esc(u.label)}</span>
+                    <button class="btn xs primary btn-enrol-crop" data-crop-url="${esc(u.crop || u.snapshot)}" data-label="${esc(u.label)}" style="width:100%;font-size:11px">
+                      ${icon("plus")} Enrol Tag
+                    </button>
+                  </div>
+                `).join("")}
               </div>
             </div>
           `;
-        }).join("");
+        }
 
-        // Handle clicks on cards and zoom buttons
-        $$("[data-item-label]", container).forEach((card) => {
-          const lbl = card.dataset.itemLabel;
+        // 3. Generic AI Detector Categories (COCO Classes)
+        if (items.length) {
+          html += `
+            <div style="grid-column:1/-1;margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
+              <h3 style="font-size:14px;margin:0;font-weight:600;color:var(--text-muted)">Raw AI Detection Categories (COCO Vision)</h3>
+              <div class="sub muted small" style="margin-bottom:12px">Spatial detections from the underlying vision model before product matching.</div>
+              <div class="row wrap gap-xs">
+                ${items.map(it => `
+                  <button class="btn sm ${filterCategory === it.label ? "primary" : "ghost"} btn-filter-cat" data-cat="${esc(it.label)}" style="font-size:12px">
+                    ${esc(it.label)}: <strong>${it.total}</strong> (${it.in} in / ${it.out} out)
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+          `;
+        }
+
+        container.innerHTML = html;
+
+        // Button handlers
+        $("#btnEnrolFromTest", container)?.addEventListener("click", () => {
+          enrolItemDialog("", null, () => {
+            loadItemsTiles();
+            loadEventsTable();
+          });
+        });
+
+        $$(".btn-enrol-crop", container).forEach(b => {
+          b.onclick = (e) => {
+            e.stopPropagation();
+            const cropUrl = b.dataset.cropUrl;
+            enrolItemDialog("", null, () => {
+              loadItemsTiles();
+              loadEventsTable();
+            }, cropUrl);
+          };
+        });
+
+        $$("[data-product-name]", container).forEach(card => {
+          const pName = card.dataset.productName;
           card.onclick = (e) => {
             if (e.target.closest("[data-zoom-btn]")) return;
-            filterCategory = (filterCategory === lbl) ? "" : lbl;
+            filterProduct = (filterProduct === pName) ? "" : pName;
+            filterCategory = "";
             eventPage = 1;
             loadItemsTiles();
             loadEventsTable();
           };
         });
 
-        $$("[data-zoom-btn]", container).forEach((btn) => {
+        $$(".btn-filter-cat", container).forEach(b => {
+          b.onclick = () => {
+            const cat = b.dataset.cat;
+            filterCategory = (filterCategory === cat) ? "" : cat;
+            filterProduct = "";
+            eventPage = 1;
+            loadItemsTiles();
+            loadEventsTable();
+          };
+        });
+
+        $$("[data-zoom-btn]", container).forEach(btn => {
           btn.onclick = (e) => {
             e.stopPropagation();
-            const card = btn.closest("[data-item-label]");
-            const lbl = card?.dataset.itemLabel || "Item";
+            const card = btn.closest("[data-product-name]");
+            const pName = card?.dataset.productName || "Product";
             const img = card?.querySelector("img");
             if (img && img.src) {
               openImageViewer({
                 src: img.src,
-                title: `Tracked Category: ${lbl}`,
-                sub: "Latest crossing snapshot with highlighted bounding box"
+                title: `Product: ${pName}`,
+                sub: "Latest crossing evidence"
               });
             }
           };
@@ -4096,26 +4737,31 @@ PAGES.activity = async (el) => {
 
       container.innerHTML = `
         <div class="row" style="gap:10px;margin-bottom:14px;align-items:center;flex-wrap:nowrap">
-          <input type="text" id="eventSearchInput" placeholder="Search track # or category..." value="${esc(filterSearch)}" style="height:34px;width:240px;font-size:12.5px;flex-shrink:0" class="input sm">
+          <input type="text" id="eventSearchInput" placeholder="Search track #, product, or category..." value="${esc(filterSearch)}" style="height:34px;width:240px;font-size:12.5px;flex-shrink:0" class="input sm">
           
-          <select id="eventCatSelect" class="input sm" style="height:34px;width:180px;font-size:12.5px;flex-shrink:0">
+          <select id="eventStatusSelect" class="input sm" style="height:34px;width:170px;font-size:12.5px;flex-shrink:0">
+            <option value="">All Inventory Status</option>
+            <option value="matched" ${filterStatus === "matched" ? "selected" : ""}>Enrolled Products</option>
+            <option value="untagged" ${filterStatus === "untagged" ? "selected" : ""}>Untagged Objects</option>
+          </select>
+
+          <select id="eventCatSelect" class="input sm" style="height:34px;width:160px;font-size:12.5px;flex-shrink:0">
             <option value="">All Categories</option>
             <option value="box / package" ${filterCategory === "box / package" ? "selected" : ""}>box / package</option>
             <option value="bottle" ${filterCategory === "bottle" ? "selected" : ""}>bottle</option>
             <option value="backpack" ${filterCategory === "backpack" ? "selected" : ""}>backpack</option>
             <option value="handbag" ${filterCategory === "handbag" ? "selected" : ""}>handbag</option>
             <option value="suitcase" ${filterCategory === "suitcase" ? "selected" : ""}>suitcase</option>
-            <option value="person" ${filterCategory === "person" ? "selected" : ""}>person</option>
           </select>
 
-          <select id="eventDirSelect" class="input sm" style="height:34px;width:160px;font-size:12.5px;flex-shrink:0">
+          <select id="eventDirSelect" class="input sm" style="height:34px;width:150px;font-size:12.5px;flex-shrink:0">
             <option value="">All Directions</option>
             <option value="in" ${filterDirection === "in" ? "selected" : ""}>IN (A &rarr; B)</option>
             <option value="out" ${filterDirection === "out" ? "selected" : ""}>OUT (B &rarr; A)</option>
           </select>
 
           <button class="btn sm ghost" id="btnFilterSearch" style="height:34px;white-space:nowrap">${icon("search")}Search</button>
-          ${(filterCategory || filterDirection || filterSearch) ? `<button class="btn sm ghost" id="btnClearInlineFilters" style="height:34px;white-space:nowrap">Clear</button>` : ""}
+          ${(filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<button class="btn sm ghost" id="btnClearInlineFilters" style="height:34px;white-space:nowrap">Clear</button>` : ""}
         </div>
 
         <div id="eventsTableBodyWrap">
@@ -4140,6 +4786,8 @@ PAGES.activity = async (el) => {
       });
 
       $("#btnClearInlineFilters", container)?.addEventListener("click", () => {
+        filterProduct = "";
+        filterStatus = "";
         filterCategory = "";
         filterDirection = "";
         filterSearch = "";
@@ -4147,6 +4795,12 @@ PAGES.activity = async (el) => {
         loadEventsTable();
         if (activeTab === "items") loadItemsTiles();
       });
+
+      $("#eventStatusSelect", container).onchange = (e) => {
+        filterStatus = e.target.value;
+        eventPage = 1;
+        fetchEventsData();
+      };
 
       $("#eventCatSelect", container).onchange = (e) => {
         filterCategory = e.target.value;
@@ -4172,6 +4826,8 @@ PAGES.activity = async (el) => {
         const query = new URLSearchParams({
           page: eventPage,
           limit: eventLimit,
+          product: filterProduct,
+          status: filterStatus,
           label: filterCategory,
           direction: filterDirection,
           search: filterSearch,
@@ -4187,10 +4843,12 @@ PAGES.activity = async (el) => {
           tableWrap.innerHTML = `
             <div class="empty muted small" style="padding:32px;text-align:center">
               No crossing events match your filters.
-              ${(filterCategory || filterDirection || filterSearch) ? `<div style="margin-top:8px"><button class="btn sm ghost" id="btnResetTableFilters">Clear Filters</button></div>` : ""}
+              ${(filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<div style="margin-top:8px"><button class="btn sm ghost" id="btnResetTableFilters">Clear Filters</button></div>` : ""}
             </div>
           `;
           $("#btnResetTableFilters", tableWrap)?.addEventListener("click", () => {
+            filterProduct = "";
+            filterStatus = "";
             filterCategory = "";
             filterDirection = "";
             filterSearch = "";
@@ -4209,40 +4867,64 @@ PAGES.activity = async (el) => {
               <thead>
                 <tr>
                   <th style="width:68px">Snapshot</th>
+                  <th style="width:58px">Crop</th>
                   <th id="thSortTime" style="cursor:pointer;user-select:none;white-space:nowrap" title="Click to change timestamp sorting">
                     <span style="display:inline-flex;align-items:center;gap:4px">
                       Timestamp <span style="font-size:11px;color:#818cf8">${sortOrder === "asc" ? "▲ Oldest" : "▼ Newest"}</span>
                     </span>
                   </th>
                   <th>Track #</th>
-                  <th>Item Category</th>
+                  <th>Enrolled Product</th>
+                  <th>AI Detection</th>
+                  <th>Match Similarity</th>
                   <th>Direction</th>
-                  <th>Camera</th>
                   <th style="text-align:right">Action</th>
                 </tr>
               </thead>
               <tbody>
                 ${data.events.map((ev, idx) => {
                   const snapSrc = ev.snapshot ? media(ev.snapshot) : "";
+                  const cropSrc = ev.crop ? media(ev.crop) : "";
                   const isOut = ev.direction === "out";
                   const dirBadge = isOut
-                    ? `<span class="badge info" style="font-weight:600">${icon("out")}OUT (B &rarr; A)</span>`
-                    : `<span class="badge ok" style="font-weight:600">${icon("in")}IN (A &rarr; B)</span>`;
+                    ? `<span class="badge info" style="font-weight:600">${icon("out")}OUT</span>`
+                    : `<span class="badge ok" style="font-weight:600">${icon("in")}IN</span>`;
+                  const isMatched = ev.match_status === "matched" && ev.product_name && ev.product_name !== "Untagged";
+                  const prodBadge = isMatched
+                    ? `<span class="badge green" style="font-weight:600;font-size:12px">${esc(ev.product_name)}</span>`
+                    : `<span class="badge warn" style="font-weight:600;font-size:12px">[Untagged]</span>`;
+
+                  const simText = isMatched
+                    ? `<strong style="color:#10b981">${Math.round(ev.match_similarity * 100)}%</strong> <span class="small muted">(${esc(ev.matched_angle || "angle")})</span>`
+                    : `<span class="muted small">No match</span>`;
+
                   return `
                     <tr>
                       <td style="padding:4px 6px">
                         ${snapSrc
-                          ? `<img src="${snapSrc}" class="thumb clickable" data-ev-zoom="${idx}" style="width:58px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.18);display:block;cursor:pointer" loading="lazy" title="Click to view full screen snapshot with blue box">`
+                          ? `<img src="${snapSrc}" class="thumb clickable" data-ev-zoom="${idx}" style="width:58px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.18);display:block;cursor:pointer" loading="lazy" title="Click to view full screen snapshot">`
+                          : `<span class="muted small">-</span>`
+                        }
+                      </td>
+                      <td style="padding:4px 6px">
+                        ${cropSrc
+                          ? `<img src="${cropSrc}" class="thumb clickable" onclick="openImageViewer({src:'${cropSrc}', title:'Object Crop #${ev.track_id}', sub:'${esc(ev.product_name || ev.label)}'})" style="width:38px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.15);display:block;cursor:pointer" loading="lazy" title="Click to view crop">`
                           : `<span class="muted small">-</span>`
                         }
                       </td>
                       <td class="muted" style="white-space:nowrap">${esc(ev.created_at || ev.time)}</td>
                       <td><strong style="color:#818cf8">#${esc(ev.track_id)}</strong></td>
-                      <td><span class="badge glass" style="font-size:12px">${esc(ev.label || "object")}</span></td>
+                      <td>${prodBadge}</td>
+                      <td><span class="badge glass" style="font-size:12px">${esc(ev.label || "object")}</span> <span class="small muted">${Math.round(ev.score * 100)}%</span></td>
+                      <td>${simText}</td>
                       <td>${dirBadge}</td>
-                      <td class="muted small">${esc(ev.camera || "CP IP Cam")}</td>
-                      <td style="text-align:right">
-                        ${snapSrc ? `<button class="btn sm icon-only ghost" data-ev-zoom="${idx}" title="Open full screen snapshot with blue bounding box">${icon("expand")}</button>` : ""}
+                      <td style="text-align:right;white-space:nowrap">
+                        ${!isMatched ? `
+                          <button class="btn xs primary btn-row-enrol" data-crop="${esc(ev.crop || ev.snapshot)}" data-label="${esc(ev.label)}" title="Enrol this untagged crop as a product tag">
+                            ${icon("plus")} Enrol
+                          </button>
+                        ` : ""}
+                        ${snapSrc ? `<button class="btn sm icon-only ghost" data-ev-zoom="${idx}" title="Open full screen snapshot">${icon("expand")}</button>` : ""}
                       </td>
                     </tr>
                   `;
@@ -4277,6 +4959,18 @@ PAGES.activity = async (el) => {
             </div>
           </div>
         `;
+
+        // Row enrol buttons
+        $$(".btn-row-enrol", tableWrap).forEach(b => {
+          b.onclick = (e) => {
+            e.stopPropagation();
+            const cropUrl = b.dataset.crop;
+            enrolItemDialog("", null, () => {
+              fetchEventsData();
+              loadItemsTiles();
+            }, cropUrl);
+          };
+        });
 
         // Timestamp sort toggle
         $("#thSortTime", tableWrap)?.addEventListener("click", () => {
@@ -4356,16 +5050,21 @@ PAGES.activity = async (el) => {
       if (recentEl) {
         if (c.recent && c.recent.length > 0) {
           recentEl.innerHTML = `<table class="table sm" style="width:100%">
-            <thead><tr><th>Snapshot</th><th>Time</th><th>Track</th><th>Object</th><th>Direction</th></tr></thead>
+            <thead><tr><th>Snapshot</th><th>Time</th><th>Track</th><th>Product / Object</th><th>Direction</th></tr></thead>
             <tbody>
               ${c.recent.slice().reverse().map(ev => `
                 <tr>
                   <td style="width:58px;padding:4px">
-                    ${ev.snapshot ? `<img src="${media(ev.snapshot)}" style="width:52px;height:34px;object-fit:cover;border-radius:4px;cursor:pointer;border:1px solid rgba(255,255,255,0.2)" onclick="openImageViewer({src:'${media(ev.snapshot)}', title:'Crossing #${esc(ev.track_id)} (${esc(ev.label || "object")})', sub:'Direction: ${esc(ev.direction.toUpperCase())}'})" alt="Snapshot" title="Click to view snapshot">` : `<span class="muted small">-</span>`}
+                    ${ev.snapshot ? `<img src="${media(ev.snapshot)}" style="width:52px;height:34px;object-fit:cover;border-radius:4px;cursor:pointer;border:1px solid rgba(255,255,255,0.2)" onclick="openImageViewer({src:'${media(ev.snapshot)}', title:'Crossing #${esc(ev.track_id)} (${esc(ev.product_name || ev.label || "object")})', sub:'Direction: ${esc(ev.direction.toUpperCase())}'})" alt="Snapshot" title="Click to view snapshot">` : `<span class="muted small">-</span>`}
                   </td>
                   <td class="muted">${esc(ev.time)}</td>
                   <td><strong>#${esc(ev.track_id)}</strong></td>
-                  <td><span class="badge glass">${esc(ev.label || "object")}</span></td>
+                  <td>
+                    ${ev.match_status === "matched" && ev.product_name && ev.product_name !== "Untagged"
+                      ? `<span class="badge green" style="font-size:11px" title="Similarity: ${Math.round((ev.similarity || 0)*100)}%">${esc(ev.product_name)}</span> <span class="small muted">(${esc(ev.label || "object")})</span>`
+                      : `<span class="badge warn" style="font-size:11px">[Untagged]</span> <span class="small muted">${esc(ev.label || "object")}</span>`
+                    }
+                  </td>
                   <td><span class="badge ${ev.direction === "in" ? "green" : "sky"}">${esc(ev.direction.toUpperCase())}</span></td>
                 </tr>
               `).join("")}
@@ -4384,6 +5083,9 @@ PAGES.activity = async (el) => {
         if (activeTab === "live") {
           const counts = await api("/api/test/counts");
           updateCounts(counts);
+        } else if (activeTab === "config") {
+          const counts = await api("/api/test/counts");
+          updateConfigTelemetry(counts);
         }
       } catch (_) {}
     }, 600);

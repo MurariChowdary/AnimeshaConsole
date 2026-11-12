@@ -114,28 +114,38 @@ def box_iou(box1: tuple[int, int, int, int], box2: tuple[int, int, int, int]) ->
     return inter / union if union > 0 else 0.0
 
 
+DEFAULT_MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+
+
 class ObjectDetector:
     """Hybrid AI + Motion Object Detector for desk and room testing."""
 
     def __init__(
         self,
-        models_dir: str | Path = "models",
+        models_dir: str | Path | None = None,
         conf_floor: float = DEFAULT_CONF_FLOOR,
         nms_threshold: float = DEFAULT_NMS_THRESHOLD,
         input_size: int = DEFAULT_INPUT_SIZE,
         allowed_classes: set[int] | set[str] | None = None,
+        enable_motion: bool = False,
     ) -> None:
-        model_path = Path(models_dir) / MODEL_FILE
+        mdir = Path(models_dir) if models_dir and str(models_dir) != "models" else DEFAULT_MODELS_DIR
+        model_path = mdir / MODEL_FILE
+        if not model_path.exists():
+            model_path = Path("models") / MODEL_FILE
         if not model_path.exists():
             raise FileNotFoundError(
                 f"Model not found: {model_path}\nExpected at {model_path.resolve()}"
             )
+        self.model_filename = model_path.name
+        self.models_dir = model_path.parent
         self.net = cv2.dnn.readNet(str(model_path))
         self.conf_floor = conf_floor
         self.nms_threshold = nms_threshold
         self.input_size = input_size
+        self.enable_motion = enable_motion
 
-        # MOG2 background subtractor for moving objects on desk/room
+        # MOG2 background subtractor for optional motion analysis (never creates object identities)
         self.fgbg = cv2.createBackgroundSubtractorMOG2(
             history=250, varThreshold=28, detectShadows=False
         )
@@ -151,6 +161,44 @@ class ObjectDetector:
                     c_clean = c.strip().lower()
                     if c_clean in COCO_CLASSES:
                         self.allowed_class_ids.add(COCO_CLASSES.index(c_clean))
+
+    def update_params(
+        self,
+        input_size: int | None = None,
+        conf_floor: float | None = None,
+        nms_threshold: float | None = None,
+        allowed_classes: list[str] | set[str] | None = None,
+        enable_motion: bool | None = None,
+    ) -> None:
+        """Update detection hyperparameters at runtime without restarting."""
+        if input_size is not None and int(input_size) != self.input_size:
+            self.input_size = int(input_size)
+        if conf_floor is not None:
+            self.conf_floor = float(conf_floor)
+        if nms_threshold is not None:
+            self.nms_threshold = float(nms_threshold)
+        if enable_motion is not None:
+            self.enable_motion = bool(enable_motion)
+        if allowed_classes is not None:
+            self.allowed_class_ids = set()
+            for c in allowed_classes:
+                c_clean = str(c).strip().lower()
+                if c_clean in COCO_CLASSES:
+                    self.allowed_class_ids.add(COCO_CLASSES.index(c_clean))
+
+    def switch_model(self, model_filename: str, models_dir: Path | str | None = None) -> bool:
+        """Load and hot-swap detection weights at runtime."""
+        mdir = Path(models_dir) if models_dir else self.models_dir
+        target = mdir / model_filename
+        if not target.exists():
+            return False
+        try:
+            new_net = cv2.dnn.readNet(str(target))
+            self.net = new_net
+            self.model_filename = model_filename
+            return True
+        except Exception:
+            return False
 
     def _detect_desk_boxes(self, frame: np.ndarray) -> list[Detection]:
         """Detect cardboard boxes and packages resting on or moving across the desk."""
@@ -187,50 +235,25 @@ class ObjectDetector:
     def detect(
         self, frame: np.ndarray, roi: tuple[int, int, int, int] | None = None
     ) -> list[Detection]:
-        """Detect objects using fused YOLOX AI + Fast 360p Motion segmentation."""
+        """Detect objects using verified YOLOX AI detections.
+
+        Only genuine AI detections create object identities.
+        MOG2 is preserved strictly for optional motion analysis/verification,
+        and NEVER creates object identities from raw motion contours.
+        """
         # 1. AI Detections via YOLOX
         ai_dets = self._detect_ai(frame, roi)
 
-        # 2. Motion Detections via MOG2
-        motion_dets = self._detect_motion(frame, roi)
+        # 2. Optional Motion Analysis (MOG2) - update background model only
+        if self.enable_motion:
+            _ = self._detect_motion(frame, roi)
 
-        # 3. Fuse Detections:
-        fused: list[Detection] = []
-        used_ai = set()
-
-        for md in motion_dets:
-            matched_ai = None
-            best_iou = 0.0
-            for idx, ad in enumerate(ai_dets):
-                iou = box_iou(md.box, ad.box)
-                if iou > 0.15 and iou > best_iou:
-                    best_iou = iou
-                    matched_ai = (idx, ad)
-
-            if matched_ai is not None:
-                idx, ad = matched_ai
-                used_ai.add(idx)
-                fused.append(
-                    Detection(
-                        box=md.box,
-                        score=max(ad.score, 0.75),
-                        class_id=ad.class_id,
-                        label=ad.label,
-                    )
-                )
-            else:
-                fused.append(md)
-
-        # Add remaining high-confidence AI detections that weren't moving
-        for idx, ad in enumerate(ai_dets):
-            if idx not in used_ai and ad.score >= 0.25:
-                fused.append(ad)
-
-        return fused
+        return ai_dets
 
     def _detect_motion(
         self, frame: np.ndarray, roi: tuple[int, int, int, int] | None = None
-    ) -> list[Detection]:
+    ) -> list[tuple[int, int, int, int]]:
+        """Extract foreground motion bounding boxes for analysis only."""
         orig_h, orig_w = frame.shape[:2]
         # Fast downscaled motion subtraction (11ms vs 81ms on 1080p)
         target_w, target_h = 640, 360
@@ -251,28 +274,20 @@ class ObjectDetector:
 
         for cnt in contours:
             area = cv2.contourArea(cnt)
-            # Detect boxes & packages sliding on desk (threshold 250 px at 360p)
             if 250 < area < (small_area * 0.45):
                 bx, by, bw, bh = cv2.boundingRect(cnt)
-                # Ignore top ceiling / door frame and bottom-most reflection
                 if by < top_cutoff or (by + bh) > bottom_cutoff:
                     continue
                 if bw < 20 or bh < 20:
                     continue
                 aspect = bw / float(bh)
-                # Only keep reasonable item aspects (rejection of long door beams or light streaks)
                 if 0.35 <= aspect <= 2.8:
                     dets.append(
-                        Detection(
-                            box=(
-                                int(round(bx * scale_x)),
-                                int(round(by * scale_y)),
-                                int(round(bw * scale_x)),
-                                int(round(bh * scale_y)),
-                            ),
-                            score=0.75,
-                            class_id=28,  # suitcase/box
-                            label="box / package",
+                        (
+                            int(round(bx * scale_x)),
+                            int(round(by * scale_y)),
+                            int(round(bw * scale_x)),
+                            int(round(bh * scale_y)),
                         )
                     )
         return dets
@@ -344,14 +359,26 @@ class ObjectDetector:
         boxes[:, 1] = centres[:, 1] - sizes[:, 1] / 2.0
 
         rects = np.concatenate([boxes, sizes], axis=1)
-        indices = cv2.dnn.NMSBoxes(
-            rects.tolist(), max_scores.tolist(), self.conf_floor, self.nms_threshold
-        )
-        if len(indices) == 0:
+
+        # Class-Aware NMS: run NMS per-class so person detections never
+        # suppress contained, carried, or overlapping objects (boxes, bottles, bags, laptops).
+        keep_indices = []
+        for cid in np.unique(class_ids):
+            c_mask = np.where(class_ids == cid)[0]
+            c_rects = rects[c_mask]
+            c_scores = max_scores[c_mask]
+            c_thresh = float(thresh_arr[c_mask[0]])
+            c_indices = cv2.dnn.NMSBoxes(
+                c_rects.tolist(), c_scores.tolist(), c_thresh, self.nms_threshold
+            )
+            if len(c_indices) > 0:
+                keep_indices.extend(c_mask[np.array(c_indices).flatten()])
+
+        if len(keep_indices) == 0:
             return []
 
         detections = []
-        for i in np.array(indices).flatten():
+        for i in keep_indices:
             x, y, w, h = rects[i] / ratio
             score = float(max_scores[i])
             cid = int(class_ids[i])
