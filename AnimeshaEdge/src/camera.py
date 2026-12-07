@@ -40,11 +40,17 @@ environment variable, which VideoCapture reads and hands to the demuxer.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
+import re
+import socket
+import ssl
 import sys
 import threading
 import time
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Callable
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 import cv2
 
@@ -63,6 +69,70 @@ DEFAULT_RTSP_TRANSPORT = "tcp"
 
 class CameraError(RuntimeError):
     pass
+
+
+class AuthenticationError(CameraError):
+    """Raised when an RTSP/RTSPS endpoint explicitly rejects credentials (401)."""
+    pass
+
+
+def _probe_rtsp_auth_failed(source: str, timeout: float = 2.5) -> bool:
+    """Return True only when the camera answers RTSP DESCRIBE and explicitly rejects credentials with 401."""
+    try:
+        parts = urlsplit(source)
+        scheme = (parts.scheme or "").lower()
+        if scheme not in ("rtsp", "rtsps") or not parts.hostname:
+            return False
+        host = parts.hostname
+        port = parts.port or 554
+        path = parts.path + (f"?{parts.query}" if parts.query else "")
+        clean_url = f"{scheme}://{host}:{port}{path or '/'}"
+        user = unquote(parts.username or "")
+        passwd = unquote(parts.password or "")
+
+        def _exchange(sock_obj, req: str) -> str:
+            sock_obj.sendall(req.encode("ascii", errors="ignore"))
+            buf = b""
+            while b"\r\n\r\n" not in buf and len(buf) < 8192:
+                chunk = sock_obj.recv(2048)
+                if not chunk:
+                    break
+                buf += chunk
+            return buf.decode("latin-1", errors="replace")
+
+        raw = socket.create_connection((host, port), timeout=timeout)
+        sock_obj = raw
+        if scheme == "rtsps":
+            ctx = ssl._create_unverified_context()
+            sock_obj = ctx.wrap_socket(raw, server_hostname=host)
+        try:
+            sock_obj.settimeout(timeout)
+            r1 = _exchange(sock_obj, f"DESCRIBE {clean_url} RTSP/1.0\r\nCSeq: 1\r\nAccept: application/sdp\r\n\r\n")
+            if "401" not in r1.splitlines()[0] if r1 else True:
+                return False
+            if not user:
+                return True
+            m_digest = re.search(r'WWW-Authenticate:\s*Digest\s+([^\r\n]+)', r1, re.I)
+            if m_digest:
+                hdr = m_digest.group(1)
+                realm = (re.search(r'realm="([^"]*)"', hdr) or [None, ""])[1]
+                nonce = (re.search(r'nonce="([^"]*)"', hdr) or [None, ""])[1]
+                ha1 = hashlib.md5(f"{user}:{realm}:{passwd}".encode()).hexdigest()
+                ha2 = hashlib.md5(f"DESCRIBE:{clean_url}".encode()).hexdigest()
+                resp = hashlib.md5(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
+                auth = f'Digest username="{user}", realm="{realm}", nonce="{nonce}", uri="{clean_url}", response="{resp}"'
+            else:
+                tok = base64.b64encode(f"{user}:{passwd}".encode()).decode()
+                auth = f"Basic {tok}"
+            r2 = _exchange(sock_obj, f"DESCRIBE {clean_url} RTSP/1.0\r\nCSeq: 2\r\nAuthorization: {auth}\r\nAccept: application/sdp\r\n\r\n")
+            return bool(r2 and "401" in r2.splitlines()[0])
+        finally:
+            try:
+                sock_obj.close()
+            except Exception:
+                pass
+    except Exception:
+        return False
 
 
 def is_network_source(source: str) -> bool:
@@ -345,6 +415,10 @@ class ResilientCapture:
         rtsp_transport: str = DEFAULT_RTSP_TRANSPORT,
         tls_verify: bool = False,
         drain: bool | None = None,
+        source_resolver: Callable[[bool, str | None], tuple[str | None, dict[str, Any]]] | None = None,
+        on_reconnect: Callable[[dict[str, Any]], None] | None = None,
+        on_failure: Callable[[dict[str, Any]], None] | None = None,
+        allow_initial_offline: bool = False,
     ) -> None:
         self.source = source
         self.width = width
@@ -355,13 +429,19 @@ class ResilientCapture:
         self.max_delay_seconds = max_delay_seconds
         self.rtsp_transport = rtsp_transport
         self.tls_verify = tls_verify
-        # Discard the backlog and always process the newest frame. Right for
-        # anything live and wrong for a file, where every frame is wanted and
-        # there is no real-time constraint to trade against, so it follows
-        # is_live unless the caller insists. See _LatestFrameReader.
+        self.source_resolver = source_resolver
+        self.on_reconnect = on_reconnect
+        self.on_failure = on_failure
+        self.current_ip: str | None = urlsplit(source).hostname if is_network_source(source) else None
+        self.reconnect_attempts = 0
         self.drain = self.is_live if drain is None else drain
         self._reader: _LatestFrameReader | None = None
-        self._capture = self._open()
+        self._capture = None
+        try:
+            self._capture = self._open()
+        except CameraError:
+            if not allow_initial_offline or not self.is_live:
+                raise
 
     def _open(self):
         capture = open_capture(
@@ -373,11 +453,21 @@ class ResilientCapture:
         self._reader = None
         return capture
 
+    def open(self, source: str | None = None) -> None:
+        """Backward-compatible re-open helper (optionally updating source URL)."""
+        self._release_current()
+        if source:
+            self.source = source
+            self.current_ip = urlsplit(source).hostname if is_network_source(source) else None
+        self._capture = self._open()
+
     @property
     def raw(self) -> cv2.VideoCapture:
         return self._capture
 
     def _read_once(self) -> tuple[bool, "cv2.typing.MatLike | None"]:
+        if self._capture is None and self._reader is None:
+            return False, None
         if self._reader is not None:
             return self._reader.read()
         return self._capture.read()
@@ -386,37 +476,105 @@ class ResilientCapture:
         if self._reader is not None:
             self._reader.release()
             self._reader = None
-        else:
+        elif self._capture is not None:
             self._capture.release()
+        self._capture = None
 
     def read(self) -> tuple[bool, "cv2.typing.MatLike | None"]:
         ok, frame = self._read_once()
         if ok or not self.is_live:
             return ok, frame
 
-        # max_attempts <= 0 means retry forever -- the default, because an
-        # unattended camera (laptop sleep/wake, a camera reboot, a Wi-Fi
-        # outage) should keep trying to come back rather than end the run.
         unlimited = self.max_attempts <= 0
         delay = self.delay_seconds
         attempt = 0
+        outage_started = time.monotonic()
+        prev_ip = self.current_ip
+
         while unlimited or attempt < self.max_attempts:
             attempt += 1
-            label = f"attempt {attempt}" if unlimited else f"attempt {attempt}/{self.max_attempts}"
-            print(f"  stream read failed -- reconnecting ({label}, next in {delay:.0f}s) ...")
+            self.reconnect_attempts += 1
             self._release_current()
-            time.sleep(delay)
+
+            if self.on_failure:
+                try:
+                    self.on_failure({
+                        "status": "Reconnecting",
+                        "attempt": attempt,
+                        "previous_ip": prev_ip,
+                        "error": f"Stream read failed (attempt {attempt})",
+                    })
+                except Exception:
+                    pass
+
+            # Brief sleep on first attempt; use exponential backoff thereafter
+            time.sleep(min(delay, self.max_delay_seconds) if attempt > 1 else min(1.0, delay))
+
+            # Verify identity & resolve current IP on every reconnect (fast ARP check on attempt 1, full discovery on attempt >= 2)
+            if self.source_resolver is not None:
+                if self.on_failure:
+                    try:
+                        self.on_failure({"status": "Discovering", "attempt": attempt, "previous_ip": prev_ip})
+                    except Exception:
+                        pass
+                try:
+                    resolved_url, info = self.source_resolver(attempt >= 2, self.current_ip)
+                except Exception as exc:
+                    resolved_url, info = None, {"status": "Offline", "error": str(exc)}
+                if not resolved_url:
+                    if self.on_failure:
+                        try:
+                            self.on_failure({
+                                "status": info.get("status", "Offline"),
+                                "attempt": attempt,
+                                "previous_ip": prev_ip,
+                                "error": info.get("error", "Camera not found on network"),
+                            })
+                        except Exception:
+                            pass
+                    delay = min(delay * 2, self.max_delay_seconds)
+                    continue
+                if resolved_url != self.source:
+                    self.source = resolved_url
+                    self.current_ip = urlsplit(resolved_url).hostname or info.get("ip")
+
             try:
                 self._capture = self._open()
             except CameraError as error:
-                print(f"    {error}")
+                auth_bad = _probe_rtsp_auth_failed(self.source)
+                fail_status = "Authentication Failed" if auth_bad else "Stream Unavailable"
+                fail_msg = "Authentication failed: invalid camera username or password" if auth_bad else str(error)
+                if self.on_failure:
+                    try:
+                        self.on_failure({
+                            "status": fail_status,
+                            "attempt": attempt,
+                            "ip": self.current_ip,
+                            "previous_ip": prev_ip,
+                            "auth_failed": auth_bad,
+                            "error": mask_credentials(fail_msg),
+                        })
+                    except Exception:
+                        pass
+                print(f"    {mask_credentials(fail_msg)}")
             else:
                 ok, frame = self._read_once()
-                if ok:
-                    print("  reconnected.")
+                if ok and frame is not None:
+                    now_ip = self.current_ip
+                    ip_changed = bool(prev_ip and now_ip and prev_ip != now_ip)
+                    if self.on_reconnect:
+                        try:
+                            self.on_reconnect({
+                                "ip": now_ip,
+                                "previous_ip": prev_ip,
+                                "changed": ip_changed,
+                                "downtime_s": round(time.monotonic() - outage_started, 2),
+                                "attempts": attempt,
+                            })
+                        except Exception:
+                            pass
                     return True, frame
-            # Back off after each consecutive failure, capped, so a long
-            # outage doesn't hammer the camera or flood the log every 2s.
+
             delay = min(delay * 2, self.max_delay_seconds)
 
         return False, None

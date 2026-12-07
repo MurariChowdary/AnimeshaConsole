@@ -49,13 +49,16 @@ import threading
 import time
 from collections import deque
 from datetime import date, datetime, timedelta
+import logging
 from pathlib import Path
+
+log = logging.getLogger("animesha.site_api")
 
 from .config_store import ConfigStore, parse_line, parse_schedule, schedule_allows
 from .strangers import is_stranger_label
 
 PROJECT = Path(__file__).resolve().parent.parent
-MEDIA_ROOTS = ("known_faces", "data/faces", "data/belt_items", "data/probe", "data/snapshots")
+MEDIA_ROOTS = ("known_faces", "data/faces", "data/belt_items", "data/probe", "data/snapshots", "data/uploads")
 MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 
 SESSION_COOKIE = "animesha_session"
@@ -373,9 +376,16 @@ def footfall(connection, lock, days: int = 14) -> dict:
             per_day[day][direction] += 1
             if day == today:
                 hourly[int(row["ts"][11:13])][direction] += 1
-    unique = {r["period_date"]: r["unique_visitors"] for r in _rows(
+    unique_closed = {r["period_date"]: r["unique_visitors"] for r in _rows(
         connection, lock, "SELECT period_date, unique_visitors FROM daily_visitor_counts "
                           "WHERE period_date >= ?", (first.isoformat(),))}
+    unique_live = {r["d"]: int(r["c"]) for r in _rows(
+        connection, lock,
+        "SELECT substr(ts, 1, 10) AS d, COUNT(DISTINCT name) AS c "
+        "FROM events WHERE ts >= ? AND name != 'Unknown' GROUP BY substr(ts, 1, 10)",
+        (first.isoformat(),),
+    )}
+    unique = {**unique_live, **unique_closed}
     return {
         "days": [{"date": d, **v, "unique": unique.get(d)} for d, v in per_day.items()],
         "hourly_today": hourly,
@@ -570,12 +580,23 @@ def item_report(belt_db: Path, start: str, end: str, by: str = "day") -> list[di
         connection.close()
 
 
+def _delivery_source_type(camera_id: str | None, ref: str | None = None, has_video_time: bool = False) -> tuple[str, str]:
+    """Classify a belt delivery as Uploaded Video Sample vs Live Feed from Camera."""
+    cam = (camera_id or "").strip().lower()
+    r = (ref or "").strip().upper()
+    if cam.startswith("video") or cam in ("upload", "file") or has_video_time or r.startswith(("DELIV_", "CONVEYOR_VIDEO_")):
+        return "video", "Uploaded Video Sample"
+    return "live", "Live Feed from Camera"
+
+
 def deliveries(belt_db: Path, days: int = 30) -> list[dict]:
     connection = _belt(belt_db)
     if connection is None:
         return []
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
     try:
+        cols = {c[1] for c in connection.execute("PRAGMA table_info(items)").fetchall()}
+        vtime_agg = "COALESCE(SUM(CASE WHEN i.video_time IS NOT NULL THEN 1 ELSE 0 END), 0)" if "video_time" in cols else "0"
         out = []
         for d in connection.execute(
                 "SELECT * FROM deliveries WHERE started >= ? OR ended IS NULL ORDER BY id DESC",
@@ -597,10 +618,201 @@ def deliveries(belt_db: Path, days: int = 30) -> list[dict]:
                           "OK" if net == exp else "SHORT" if net < exp else "OVER")
                 lines.append({"tag": row["tag"] if row else key, "expected": exp,
                               "counted": net, "status": status})
+
+            # Quick item count & tag statistics
+            item_stats = connection.execute(
+                "SELECT COUNT(i.id) AS total_items, "
+                "  COALESCE(SUM(CASE WHEN g.name IS NOT NULL AND trim(g.name) != '' THEN 1 ELSE 0 END), 0) AS tagged_items, "
+                f"  {vtime_agg} AS video_time_items "
+                "FROM items i JOIN item_groups g ON g.id = i.group_id "
+                "WHERE i.delivery_id = ?", (d["id"],)).fetchone()
+            tot_items = int(item_stats["total_items"] or 0) if item_stats else 0
+            tag_items = int(item_stats["tagged_items"] or 0) if item_stats else 0
+            has_vtime = bool(item_stats and int(item_stats["video_time_items"] or 0) > 0)
+            src_type, src_label = _delivery_source_type(d["camera_id"], d["ref"], has_vtime)
+
             out.append({"id": d["id"], "ref": d["ref"], "camera": d["camera_id"],
+                        "source_type": src_type, "source_label": src_label,
                         "started": d["started"], "ended": d["ended"], "lines": lines,
-                        "total": sum(line["counted"] for line in lines)})
+                        "total": sum(line["counted"] for line in lines),
+                        "total_items": tot_items,
+                        "tagged_items": tag_items,
+                        "untagged_items": max(0, tot_items - tag_items)})
         return out
+    finally:
+        connection.close()
+
+
+def delivery_details(belt_db: Path, delivery_id: int | None = None, ref: str | None = None) -> dict:
+    """Full classification report, categories breakdown, and item-by-item log for a delivery."""
+    connection = _belt(belt_db)
+    if connection is None:
+        return {"error": "belt database not available"}
+    try:
+        if delivery_id:
+            d = connection.execute("SELECT * FROM deliveries WHERE id = ?", (delivery_id,)).fetchone()
+        elif ref:
+            d = connection.execute("SELECT * FROM deliveries WHERE ref = ? ORDER BY id DESC LIMIT 1", (ref,)).fetchone()
+        else:
+            d = connection.execute("SELECT * FROM deliveries ORDER BY id DESC LIMIT 1").fetchone()
+
+        if not d:
+            return {"error": "delivery not found"}
+
+        did = d["id"]
+        expected_raw = json.loads(d["expected"]) if d["expected"] else {}
+        expected = {str(k).lower(): v for k, v in expected_raw.items()}
+
+        # Categories breakdown
+        cat_rows = connection.execute(
+            "SELECT g.id AS group_id, g.name AS custom_name, "
+            "  COALESCE(g.name, 'Type ' || g.id) AS tag, "
+            "  g.sample AS sample_image, "
+            "  SUM(CASE WHEN i.direction='in' THEN 1 ELSE 0 END) AS in_count, "
+            "  SUM(CASE WHEN i.direction!='in' THEN 1 ELSE 0 END) AS out_count, "
+            "  SUM(CASE WHEN i.direction='in' THEN 1 ELSE 0 END) - "
+            "  SUM(CASE WHEN i.direction!='in' THEN 1 ELSE 0 END) AS net, "
+            "  COUNT(i.id) AS total_items "
+            "FROM items i JOIN item_groups g ON g.id = i.group_id "
+            "WHERE i.delivery_id = ? "
+            "GROUP BY g.id ORDER BY total_items DESC", (did,)).fetchall()
+
+        categories = []
+        tagged_items_total = 0
+        untagged_items_total = 0
+        for r in cat_rows:
+            is_tagged = bool(r["custom_name"] and r["custom_name"].strip())
+            if is_tagged:
+                tagged_items_total += r["total_items"]
+            else:
+                untagged_items_total += r["total_items"]
+            categories.append({
+                "group_id": r["group_id"],
+                "name": r["tag"],
+                "custom_name": r["custom_name"],
+                "is_tagged": is_tagged,
+                "in": r["in_count"],
+                "out": r["out_count"],
+                "net": r["net"],
+                "sample": r["sample_image"],
+                "total": r["total_items"]
+            })
+
+        # Items list (Item-by-Item Classification Log)
+        cols = [c[1] for c in connection.execute("PRAGMA table_info(items)").fetchall()]
+        vtime_select = "i.video_time, " if "video_time" in cols else "NULL AS video_time, "
+        item_rows = connection.execute(
+            "SELECT i.id, i.group_id, g.name AS custom_name, "
+            "  COALESCE(g.name, 'Type ' || g.id) AS tag, "
+            f"  i.ts, i.camera_id, i.track_id, i.direction, i.provisional, "
+            f"  i.look_score, i.colour_score, i.size_ratio, i.area, i.image, {vtime_select}"
+            "  COALESCE(i.counted_by, 'line') AS counted_by "
+            "FROM items i JOIN item_groups g ON g.id = i.group_id "
+            "WHERE i.delivery_id = ? "
+            "ORDER BY i.id ASC", (did,)).fetchall()
+
+        has_video_time = any(
+            ("video_time" in it.keys() and it["video_time"] is not None)
+            for it in item_rows
+        )
+        source_type, source_label = _delivery_source_type(d["camera_id"], d["ref"], has_video_time)
+
+        import re
+        base_snap_ts = None
+        if source_type == "video":
+            for it in item_rows:
+                img = it["image"] or ""
+                m = re.search(r'_(\d{10,14})\.jpg', img)
+                if m:
+                    base_snap_ts = float(m.group(1)) / 1000.0
+                    break
+
+        started_dt = None
+        try:
+            started_dt = datetime.fromisoformat(d["started"]) if d["started"] else None
+        except Exception:
+            started_dt = None
+
+        items = []
+        for idx, it in enumerate(item_rows):
+            is_tagged = bool(it["custom_name"] and it["custom_name"].strip())
+            v_sec = None
+            if source_type == "video":
+                v_sec = it["video_time"] if "video_time" in it.keys() and it["video_time"] is not None else None
+                if v_sec is None and it["image"] and base_snap_ts is not None:
+                    m = re.search(r'_(\d{10,14})\.jpg', it["image"])
+                    if m:
+                        v_sec = max(0.0, round((float(m.group(1)) / 1000.0) - base_snap_ts + 1.0, 2))
+            captured_offset = None
+            if started_dt and it["ts"]:
+                try:
+                    ts_dt = datetime.fromisoformat(it["ts"])
+                    if ts_dt.tzinfo is None and started_dt.tzinfo is not None:
+                        ts_dt = ts_dt.replace(tzinfo=started_dt.tzinfo)
+                    elif ts_dt.tzinfo is not None and started_dt.tzinfo is None:
+                        started_dt_cmp = started_dt.replace(tzinfo=ts_dt.tzinfo)
+                        captured_offset = max(0.0, round((ts_dt - started_dt_cmp).total_seconds(), 1))
+                    if captured_offset is None:
+                        captured_offset = max(0.0, round((ts_dt - started_dt).total_seconds(), 1))
+                except Exception:
+                    captured_offset = None
+            items.append({
+                "id": it["id"],
+                "item_no": idx + 1,
+                "group_id": it["group_id"],
+                "tag": it["tag"],
+                "custom_name": it["custom_name"],
+                "is_tagged": is_tagged,
+                "ts": it["ts"],
+                "captured_offset_sec": captured_offset,
+                "source_type": source_type,
+                "camera_id": it["camera_id"],
+                "track_id": it["track_id"],
+                "direction": it["direction"],
+                "provisional": bool(it["provisional"]),
+                "look_score": round(it["look_score"], 4) if it["look_score"] is not None else None,
+                "colour_score": round(it["colour_score"], 4) if it["colour_score"] is not None else None,
+                "video_time": round(v_sec, 2) if v_sec is not None else None,
+                "size_ratio": round(it["size_ratio"], 2) if it["size_ratio"] is not None else 1.0,
+                "area": it["area"],
+                "image": it["image"]
+            })
+
+        # Check for contact sheet / report grid
+        sheet_path = None
+        d_ref = d["ref"]
+        for cand in [
+            f"data/belt_items/{d_ref}/delivery_report_grid.jpg",
+            f"test_screenshots/conveyor_delivery/{d_ref}/delivery_report_grid.jpg",
+            "test_screenshots/conveyor_delivery/TEST_CONVEYOR_1/delivery_report_grid.jpg"
+        ]:
+            if (belt_db.parent.parent / cand).exists() or Path(cand).exists():
+                sheet_path = cand
+                break
+
+        return {
+            "delivery": {
+                "id": d["id"],
+                "ref": d["ref"],
+                "camera": d["camera_id"],
+                "source_type": source_type,
+                "source_label": source_label,
+                "started": d["started"],
+                "ended": d["ended"],
+                "expected": expected_raw,
+                "status": "Closed" if d["ended"] else "Counting"
+            },
+            "summary": {
+                "total_counted": len(items),
+                "categories_count": len(categories),
+                "tagged_count": tagged_items_total,
+                "untagged_count": untagged_items_total,
+                "expected_total": sum(expected_raw.values()) if expected_raw else None
+            },
+            "categories": categories,
+            "items": items,
+            "sheet_image": sheet_path
+        }
     finally:
         connection.close()
 
@@ -890,6 +1102,7 @@ def test_events_query(
     product: str = "",
     status: str = "",
     search: str = "",
+    camera: str = "",
     order: str = "desc"
 ) -> dict:
     page = max(1, page)
@@ -899,6 +1112,9 @@ def test_events_query(
     where_clauses = []
     params = []
 
+    if camera.strip():
+        where_clauses.append("camera_slot = ?")
+        params.append(camera.strip())
     if label.strip():
         where_clauses.append("label = ?")
         params.append(label.strip())
@@ -1169,6 +1385,17 @@ def test_items_summary(db_path: Path) -> dict:
 
 def handle_get(handler, route: str, one, state: dict) -> bool:
     """Serve `route` if it is one of ours. Returns False to let console.py try."""
+    if route.startswith("/api/benchmark/"):
+        import urllib.parse
+        from .benchmark_api import handle_benchmark_api
+        parsed = urllib.parse.urlparse(handler.path)
+        qparams = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        res = handle_benchmark_api(parsed.path, "GET", qparams, None)
+        if res:
+            code, data = res
+            handler._json(data, status=code)
+            return True
+
     config: ConfigStore = state["config"]
     events, lock, runner = state["events"], state["lock"], state["runner"]
 
@@ -1204,6 +1431,78 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             handler._json({"from": start, "to": end, "rows": rows})
     elif route == "/api/items/deliveries":
         handler._json({"deliveries": deliveries(runner.belt_db, days=int(one("days", "30") or 30))})
+    elif route == "/api/items/delivery/details":
+        deliv_id = int(one("id")) if one("id") else None
+        deliv_ref = one("ref")
+        handler._json(delivery_details(runner.belt_db, delivery_id=deliv_id, ref=deliv_ref))
+    elif route == "/api/deliveries/video_job_status":
+        from .video_delivery_processor import VideoDeliveryProcessor
+        job_id = one("job_id")
+        job_data = VideoDeliveryProcessor.instance().get_job(job_id) if job_id else None
+        if job_data:
+            handler._json({"ok": True, "job": job_data})
+        else:
+            handler._fail("job not found", 404)
+    elif route == "/api/deliveries/active_job":
+        from .video_delivery_processor import VideoDeliveryProcessor
+        active_job = VideoDeliveryProcessor.instance().get_active_or_latest_job()
+        handler._json({"ok": True, "job": active_job})
+    elif route == "/api/deliveries/uploaded_videos":
+        from .video_delivery_processor import VideoDeliveryProcessor
+        proc = VideoDeliveryProcessor.instance()
+        handler._json({
+            "ok": True,
+            "videos": proc.list_uploaded_videos(),
+            "jobs": proc.list_recent_jobs(100),
+        })
+    elif route == "/api/deliveries/check_video":
+        from .video_delivery_processor import VideoDeliveryProcessor
+        proc = VideoDeliveryProcessor.instance()
+        vname = (one("filename") or one("name") or "").strip()
+        matched_jobs = []
+        with proc._lock:
+            for j in proc.jobs.values():
+                if vname and (j.video_name.lower() == vname.lower() or os.path.basename(j.video_path).lower() == vname.lower()):
+                    matched_jobs.append(j.to_dict())
+        handler._json({
+            "ok": True,
+            "filename": vname,
+            "already_processed": len(matched_jobs) > 0,
+            "jobs": matched_jobs,
+        })
+    elif route == "/api/deliveries/video_frame":
+        import cv2
+        video_name = one("video") or ""
+        video_path = one("path") or ""
+        from .video_delivery_processor import UPLOADS_DIR
+        if not video_path and video_name:
+            video_path = str(UPLOADS_DIR / video_name)
+        elif video_path and not os.path.isabs(video_path):
+            video_path = str(PROJECT / video_path)
+
+        if not video_path or not os.path.exists(video_path):
+            handler._fail("video not found", 404)
+        else:
+            try:
+                cap = cv2.VideoCapture(video_path)
+                if not cap.isOpened():
+                    handler._fail("could not open video", 500)
+                else:
+                    req_frame = int(one("frame", "0") or 0)
+                    if req_frame > 0:
+                        cap.set(cv2.CAP_PROP_POS_FRAMES, req_frame)
+                    ok, frame = cap.read()
+                    cap.release()
+                    if not ok or frame is None:
+                        handler._fail("could not read frame", 500)
+                    else:
+                        ok_enc, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                        if ok_enc:
+                            handler._send(buf.tobytes(), "image/jpeg")
+                        else:
+                            handler._fail("encode error", 500)
+            except Exception as e:
+                handler._fail(str(e), 500)
     elif route == "/api/s2t/test":
         handler._json(s2t_test(config))
     elif route == "/api/service":
@@ -1219,11 +1518,23 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
     elif route == "/api/activity":
         handler._json({"activity": state["activity"].recent(int(one("limit", "50") or 50))})
     elif route == "/api/test/status":
-        slot = (config.setting("test.camera") or "").strip()
-        proc_status = runner.status(slot) if slot else {"running": False}
+        slot = (one("camera") or config.setting("test.camera") or "").strip()
+        src_type = config.setting("test.source_type") or "camera"
+        vid_path = config.setting("test.video_path") or ""
+        check_slot = "__test_video__" if src_type == "video" else slot
+        proc_status = runner.status(check_slot) if check_slot else {"running": False}
+        # Fallback check on live slot if source_type switched recently
+        if not proc_status.get("running") and slot and check_slot != slot:
+            alt = runner.status(slot)
+            if alt.get("running") and alt.get("role") == "test":
+                proc_status = alt
+                check_slot = slot
         handler._json({
             "mode": config.setting("mode.operating") or "production",
             "camera": slot,
+            "source_type": src_type,
+            "video_path": vid_path,
+            "stream_slot": check_slot,
             "line": config.setting("test.line") or "0.5,0.0,0.5,1.0",
             "flip": config.setting("test.flip") == "1",
             "conf": float(config.setting("test.conf") or 0.25),
@@ -1233,22 +1544,52 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         })
     elif route == "/api/test/config":
         from .test_config import TestConfigManager
+        from .video_delivery_processor import VideoDeliveryProcessor
         mgr = TestConfigManager()
-        handler._json(mgr.get_full_state())
+        state_obj = mgr.get_full_state()
+        state_obj["uploaded_videos"] = VideoDeliveryProcessor.instance().list_uploaded_videos()
+        handler._json(state_obj)
     elif route == "/api/test/profiles":
         from .test_config import TestConfigManager
         mgr = TestConfigManager()
         handler._json({"profiles": mgr.load_profiles()})
     elif route == "/api/test/counts":
-        state_file = runner.events_db.parent / "test_state.json"
-        counts = {"in": 0, "out": 0, "total": 0, "unique": 0, "active_tracks": 0, "fps": 0.0, "det_fps": 0.0, "recent": []}
-        if state_file.is_file():
+        slot = (one("camera") or config.setting("test.camera") or "").strip()
+        src_type = config.setting("test.source_type") or "camera"
+        check_slot = "__test_video__" if src_type == "video" else slot
+        proc_status = runner.status(check_slot) if check_slot else {}
+        if not (proc_status.get("running") and proc_status.get("role") == "test") and slot:
+            proc_status = runner.status(slot)
+        is_test_running = bool(proc_status.get("running") and proc_status.get("role") == "test")
+        port = proc_status.get("stream_port") if is_test_running else None
+        counts = None
+        if port:
             try:
-                import json
-                counts = json.loads(state_file.read_text(encoding="utf-8"))
+                import urllib.request
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/counts", timeout=1.0) as r:
+                    if r.status == 200:
+                        counts = json.loads(r.read().decode("utf-8"))
             except Exception:
                 pass
+
+        if counts is None:
+            counts = {"in": 0, "out": 0, "total": 0, "unique": 0, "active_tracks": 0, "fps": 0.0, "det_fps": 0.0, "recent": []}
+            if is_test_running:
+                state_file = runner.events_db.parent / "test_state.json"
+                if state_file.is_file():
+                    try:
+                        import json
+                        counts = json.loads(state_file.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
         handler._json(counts)
+    elif route == "/api/test/reset":
+        flag_file = runner.events_db.parent / "test_reset.flag"
+        try:
+            flag_file.write_text("reset", encoding="utf-8")
+        except Exception:
+            pass
+        handler._json({"ok": True})
     elif route == "/api/test/events":
         try:
             page = int(one("page", "1") or 1)
@@ -1263,10 +1604,128 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         product = one("product") or ""
         status = one("status") or ""
         search = one("search") or ""
+        camera = one("camera") or ""
         order = one("order", "desc") or "desc"
-        handler._json(test_events_query(runner.events_db, page=page, limit=limit, label=label, direction=direction, product=product, status=status, search=search, order=order))
+        handler._json(test_events_query(runner.events_db, page=page, limit=limit, label=label, direction=direction, product=product, status=status, search=search, camera=camera, order=order))
     elif route == "/api/test/items":
         handler._json(test_items_summary(runner.events_db))
+    elif route == "/api/test/testnow/status":
+        handler._json(_testnow_status(runner.events_db.parent))
+    elif route == "/api/ai/catalog":
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        from .camera_ai_config import PURPOSES
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        models = mreg.discover_models_dir()
+        # Add non-neural Optical-Flow Bright Motion descriptor cleanly as an explicit entry
+        models_with_motion = list(models) + [{
+            "model_id": "bright_belt_motion",
+            "display_name": "Optical Flow + Bright Item Detector (Motion Assisted)",
+            "model_type": "Non-Neural Optical Flow",
+            "capability": "motion_analysis",
+            "file_name": "bright_motion_heuristic",
+            "input_resolution": [480, 480],
+            "classes": ["moving_bright_item"],
+            "class_count": 1,
+            "default_confidence": 0.50,
+            "default_nms": 0.45,
+            "file_size_bytes": 0,
+            "file_size_mb": 0.0,
+            "sha256": None,
+            "is_verified": True,
+            "status": "ready",
+            "error_message": None,
+            "compatible_engine": "opencv_optical_flow",
+            "capabilities_meta": {
+                "has_person": False,
+                "has_sack_class": False,
+                "has_box_class": False,
+                "has_bag_approx": False,
+                "has_face": False,
+                "is_open_vocab_compiled": False,
+                "class_count": 1,
+            },
+        }]
+        treg = TrackerRegistry()
+        treg.ensure_standard_registered()
+        handler._json({
+            "purposes": list(PURPOSES.values()),
+            "models": models_with_motion,
+            "trackers": treg.list_trackers(),
+            "presets": config.list_ai_presets(),
+        })
+    elif route == "/api/cameras/ai-config":
+        slot = (one("slot") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        from .camera_ai_config import validate_ai_config
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        treg = TrackerRegistry()
+        val = validate_ai_config(cam.ai_config or {}, mreg, treg, {p["preset_id"]: p for p in config.list_ai_presets()})
+        svc_status = runner.status(slot)
+        live_telem = None
+        if svc_status.get("running") and svc_status.get("stream_port"):
+            try:
+                import urllib.request
+                with urllib.request.urlopen(f"http://127.0.0.1:{svc_status['stream_port']}/counts", timeout=0.6) as r:
+                    if r.status == 200:
+                        live_telem = json.loads(r.read().decode("utf-8"))
+            except Exception:
+                pass
+        handler._json({
+            "camera": cam.as_dict(),
+            "ai_config": val["config"],
+            "last_working_ai_config": cam.last_working_ai_config,
+            "ai_runtime_state": cam.ai_runtime_state,
+            "service_status": svc_status,
+            "running_telemetry": live_telem,
+            "validation": {"ok": val["ok"], "errors": val["errors"], "warnings": val["warnings"]},
+            "resource_warning": runner.check_resource_budget(candidate_slot=slot),
+        })
+    elif route == "/api/cameras/ai-config/export":
+        slot = (one("slot") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        from .camera_ai_config import export_safe_ai_config
+        exported = export_safe_ai_config(cam.label, cam.ai_config or {})
+        handler._json(exported)
+    elif route == "/api/deliveries/presets":
+        from .camera_ai_config import PURPOSES
+        cams = [
+            {
+                "slot": c.slot,
+                "label": c.label,
+                "purpose": c.purpose,
+                "preset_id": c.preset_id,
+                "ai_config": c.ai_config,
+                "line": c.line,
+            }
+            for c in config.cameras()
+        ]
+        handler._json({
+            "presets": [p for p in config.list_ai_presets() if p["purpose"] in ("conveyor_counting", "general_detection", "custom", "people_counting")],
+            "cameras": cams,
+            "purposes": list(PURPOSES.values()),
+        })
+    elif route == "/api/cameras/connection-status":
+        from .console import camera_payload_with_status
+        slot = (one("slot") or "").strip()
+        if slot:
+            cam = config.camera(slot)
+            if cam is None:
+                handler._fail(f"Camera {slot!r} not found", 404)
+                return True
+            handler._json({"camera": camera_payload_with_status(cam, runner)})
+        else:
+            handler._json({"cameras": [camera_payload_with_status(c, runner) for c in config.cameras()]})
     elif route == "/media":
         resolved = resolve_media(one("path"), runner.events_db.parent)
         if resolved is None:
@@ -1279,6 +1738,17 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
 
 
 def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
+    if route.startswith("/api/benchmark/"):
+        import urllib.parse
+        from .benchmark_api import handle_benchmark_api
+        parsed = urllib.parse.urlparse(handler.path)
+        qparams = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
+        res = handle_benchmark_api(parsed.path, "POST", qparams, payload)
+        if res:
+            code, data = res
+            handler._json(data, status=code)
+            return True
+
     config: ConfigStore = state["config"]
     runner, activity = state["runner"], state["activity"]
 
@@ -1323,10 +1793,53 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
         handler._json(state["discovery"].start(config))
     elif route == "/api/cameras/connect":
         handler._json(connect_within(payload, CONNECT_BUDGET))
+    elif route == "/api/cameras/rediscover":
+        from .config_store import resolve_camera_connection
+        from .console import camera_payload_with_status
+        slot = (payload.get("slot") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        prev_ip = (cam.connection_state or {}).get("resolved_ip") or ""
+        activity.add(f"{slot}: network discovery initiated", "camera")
+        url, refreshed, info = resolve_camera_connection(
+            slot, path=config.path, scan=True, force_refresh=True, manual_rediscover=True, previous_ip=prev_ip
+        )
+        if info.get("changed") and info.get("ip"):
+            activity.add(f"{slot}: IP changed from {info.get('previous_ip') or 'unknown'} to {info.get('ip')}", "camera")
+        elif info.get("ip"):
+            activity.add(f"{slot}: MAC resolved to {info.get('ip')} ({info.get('source')})", "camera")
+        else:
+            activity.add(f"{slot}: discovery finished — {info.get('status')} ({info.get('error') or 'unreachable'})", "camera")
+        handler._json({
+            "ok": bool(info.get("ip")),
+            "discovery": info,
+            "camera": camera_payload_with_status(config.camera(slot), runner),
+        })
     elif route == "/api/cameras/line":
         slot = payload.get("slot", "")
-        camera = config.save_camera({"line": parse_line(payload.get("line"))}, slot=slot)
-        _restart_if_running(runner, camera, activity, "counting line changed")
+        line_obj = parse_line(payload.get("line")) if "line" in payload else None
+        patch = {"line": line_obj} if "line" in payload else {}
+        if isinstance(payload.get("roi"), dict):
+            existing_cam = config.camera(slot)
+            if existing_cam is not None:
+                from copy import deepcopy
+                from .camera_ai_config import BASE_AI_CONFIG
+                ai_cfg = deepcopy(existing_cam.ai_config or BASE_AI_CONFIG)
+                roi_in = payload["roi"]
+                roi_cur = dict(ai_cfg.get("roi") or {})
+                roi_cur["enabled"] = bool(roi_in.get("enabled", False))
+                roi_cur["mode"] = roi_in.get("mode") or roi_cur.get("mode") or "rectangle"
+                if isinstance(roi_in.get("bounds"), (list, tuple)) and len(roi_in["bounds"]) == 4:
+                    roi_cur["bounds"] = [round(float(v), 4) for v in roi_in["bounds"]]
+                ai_cfg["roi"] = roi_cur
+                patch["ai_config"] = ai_cfg
+        camera = config.save_camera(patch, slot=slot)
+        if _uses_unified_worker(camera) and runner.status(camera.slot).get("running"):
+            activity.add(f"{camera.slot}: counting line updated (live reload)", "camera")
+        else:
+            _restart_if_running(runner, camera, activity, "counting line changed", hub=state.get("hub"))
         handler._json({"camera": camera.as_dict()})
     elif route == "/api/cameras/schedule":
         slot = payload.get("slot", "")
@@ -1468,26 +1981,186 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             if camera:
                 _restart_if_running(runner, camera, activity, "delivery stopped, returning to default counting")
         handler._json({"ok": True})
+    elif route == "/api/items/delivery/delete":
+        refs = [str(r).strip() for r in (payload.get("refs") or []) if str(r).strip()]
+        ids = [int(i) for i in (payload.get("ids") or []) if str(i).isdigit()]
+        # Support single deletion as well:
+        single_ref = (payload.get("ref") or "").strip()
+        single_id = payload.get("id")
+        if single_ref and single_ref not in refs:
+            refs.append(single_ref)
+        if single_id is not None and int(single_id) not in ids:
+            ids.append(int(single_id))
+
+        if not refs and not ids:
+            handler._fail("ref, id, refs, or ids is required to delete delivery", 400)
+            return True
+        import sqlite3
+        import shutil
+        deleted_refs = []
+        deleted_ids = []
+        try:
+            with sqlite3.connect(runner.belt_db) as conn:
+                conn.row_factory = sqlite3.Row
+                target_rows = []
+                if ids:
+                    placeholders = ",".join("?" for _ in ids)
+                    target_rows.extend(conn.execute(f"SELECT id, ref FROM deliveries WHERE id IN ({placeholders})", ids).fetchall())
+                if refs:
+                    placeholders = ",".join("?" for _ in refs)
+                    target_rows.extend(conn.execute(f"SELECT id, ref FROM deliveries WHERE ref IN ({placeholders})", refs).fetchall())
+
+                # Deduplicate by id
+                seen_ids = set()
+                unique_targets = []
+                for row in target_rows:
+                    if row["id"] not in seen_ids:
+                        seen_ids.add(row["id"])
+                        unique_targets.append(row)
+
+                if not unique_targets:
+                    handler._fail("no matching deliveries found", 404)
+                    return True
+
+                all_slots = [camera.slot for camera in config.cameras()]
+
+                for row in unique_targets:
+                    did = row["id"]
+                    dref = row["ref"]
+
+                    # Delete items linked to this delivery
+                    conn.execute("DELETE FROM items WHERE delivery_id = ?", (did,))
+                    # Delete delivery record
+                    conn.execute("DELETE FROM deliveries WHERE id = ?", (did,))
+
+                    # Clean up pictures directory if present
+                    pic_dir = runner.belt_db.parent / "belt_items" / dref
+                    if pic_dir.exists() and pic_dir.is_dir():
+                        try:
+                            shutil.rmtree(pic_dir, ignore_errors=True)
+                        except Exception as err:
+                            log.warning(f"Could not remove picture dir {pic_dir}: {err}")
+
+                    # If this delivery was active in config settings, clear it
+                    for slot in all_slots:
+                        if config.setting(f"belt.{slot}.delivery") == dref:
+                            config.save_settings({f"belt.{slot}.delivery": "", f"belt.{slot}.expected": ""})
+
+                    deleted_refs.append(dref)
+                    deleted_ids.append(did)
+
+                conn.commit()
+
+                activity.add(f"deleted {len(deleted_refs)} deliveries ({', '.join(deleted_refs[:4])}{'...' if len(deleted_refs) > 4 else ''})", "items")
+                handler._json({
+                    "ok": True,
+                    "count": len(deleted_refs),
+                    "deleted_refs": deleted_refs,
+                    "deleted_ids": deleted_ids,
+                    "deleted_ref": deleted_refs[0] if deleted_refs else None,
+                    "deleted_id": deleted_ids[0] if deleted_ids else None
+                })
+        except Exception as err:
+            log.exception(f"Error deleting delivery: {err}")
+            handler._fail(str(err), 500)
+    elif route == "/api/deliveries/process_video":
+        import importlib
+        from . import video_delivery_processor
+        importlib.reload(video_delivery_processor)
+        video_delivery_processor.VideoDeliveryProcessor._instance = None
+        VideoDeliveryProcessor = video_delivery_processor.VideoDeliveryProcessor
+        video_path = payload.get("video_path")
+        ref = payload.get("ref")
+        build = payload.get("build", "live")
+        line = payload.get("line", "0.5,0.0,0.5,1.0")
+        flip = bool(payload.get("flip", False))
+        both_ways = bool(payload.get("both_ways", True))
+        show_directions = bool(payload.get("show_directions", False))
+        pacing = str(payload.get("pacing", "realtime")).lower()
+        preset_id = payload.get("preset_id") or None
+        ai_config = payload.get("ai_config") or None
+        cam_slot = payload.get("camera_slot") or None
+        if ai_config is None and cam_slot:
+            c_obj = config.camera(cam_slot)
+            if c_obj and c_obj.ai_config:
+                ai_config = c_obj.ai_config
+                preset_id = preset_id or c_obj.preset_id
+        try:
+            job = VideoDeliveryProcessor.instance().create_and_start_job(
+                video_path=video_path,
+                ref=ref,
+                build=build,
+                line=line,
+                flip=flip,
+                both_ways=both_ways,
+                pacing=pacing,
+                show_directions=show_directions,
+                preset_id=preset_id,
+                ai_config=ai_config,
+            )
+            activity.add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
+            handler._json({"ok": True, "job": job.to_dict()})
+        except Exception as e:
+            handler._fail(str(e), 400)
+    elif route == "/api/service/restart":
+        def _die():
+            import time, os
+            time.sleep(0.5)
+            os._exit(0)
+        import threading
+        threading.Thread(target=_die, daemon=True).start()
+        handler._json({"ok": True, "message": "restarting"})
+    elif route == "/api/test/camera":
+        slot = (payload.get("camera") or "").strip()
+        if slot:
+            config.save_settings({"test.camera": slot})
+        handler._json({"ok": True, "camera": slot})
     elif route == "/api/test/start":
+        src_type = (payload.get("source_type") or config.setting("test.source_type") or "camera").strip()
+        vid_path = (payload.get("video_path") or config.setting("test.video_path") or "").strip()
         slot = (payload.get("camera") or config.setting("test.camera") or "").strip()
+
+        runner.stop("__test_video__")
+        for cam in config.cameras():
+            st = runner.status(cam.slot)
+            if st.get("running") and st.get("role") == "test":
+                runner.stop(cam.slot)
+        _kill_stale_test_processes()
+
+        if src_type == "video":
+            if not vid_path:
+                handler._fail("Select an uploaded video file to test.", 400)
+                return True
+            from .test_config import TestConfigManager
+            tcfg = TestConfigManager().load_config()
+            runtime_json = _write_test_runtime_json(config, runner.events_db.parent, tcfg)
+            config.save_settings({"test.source_type": "video", "test.video_path": vid_path})
+            res = runner.start_test_video("__test_video__", vid_path, str(runtime_json))
+            activity.add(f"Test Mode started on video {os.path.basename(vid_path)}", "camera")
+            handler._json({"ok": bool(res.get("started", True)), "status": res, "stream_slot": "__test_video__"})
+            return True
+
         if not slot:
             handler._fail("no camera selected for test mode", 400)
             return True
-        config.save_settings({"test.camera": slot})
-        status = runner.status(slot)
-        if status.get("running"):
-            runner.stop(slot)
-            import time
-            time.sleep(0.5)
+        config.save_settings({"test.camera": slot, "test.source_type": "camera"})
         res = runner.start(slot, role="test")
         activity.add(f"Test mode started on {slot}", "camera")
-        handler._json({"ok": True, "status": res})
+        handler._json({"ok": True, "status": res, "stream_slot": slot})
     elif route == "/api/test/stop":
         slot = (payload.get("camera") or config.setting("test.camera") or "").strip()
+        runner.stop("__test_video__")
         if slot:
             runner.stop(slot)
             activity.add(f"Test mode stopped on {slot}", "camera")
+        _kill_stale_test_processes()
         handler._json({"ok": True})
+    elif route == "/api/test/cleanup-orphans":
+        slot = (payload.get("camera") or config.setting("test.camera") or "").strip()
+        proc_status = runner.status(slot) if slot else {}
+        active_pid = proc_status.get("pid") if proc_status.get("running") else None
+        killed = _kill_stale_test_processes(exclude_pid=active_pid)
+        handler._json({"ok": True, "killed": killed})
     elif route == "/api/test/reset":
         flag_file = runner.events_db.parent / "test_reset.flag"
         try:
@@ -1506,6 +2179,10 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
         mgr = TestConfigManager()
         cfg = payload.get("config") if "config" in payload else payload
         ok = mgr.save_config(cfg)
+        try:
+            _write_test_runtime_json(config, runner.events_db.parent, mgr.load_config())
+        except Exception:
+            pass
         handler._json({"ok": ok, "config": mgr.load_config()})
     elif route == "/api/test/profiles/save":
         from .test_config import TestConfigManager
@@ -1526,7 +2203,265 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             handler._fail(f"Profile '{name}' not found", 404)
             return True
         mgr.save_config(profiles[name])
-        handler._json({"ok": True, "active_config": profiles[name]})
+        handler._json({"ok": ok, "active_config": profiles[name]})
+    elif route == "/api/cameras/ai-config/validate":
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        from .camera_ai_config import validate_ai_config
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        treg = TrackerRegistry()
+        presets_map = {p["preset_id"]: p for p in config.list_ai_presets()}
+        res = validate_ai_config(payload.get("ai_config") or payload, mreg, treg, presets_map)
+        slot = (payload.get("slot") or "").strip()
+        res["resource_warning"] = runner.check_resource_budget(candidate_slot=slot) if slot else None
+        handler._json(res)
+    elif route == "/api/cameras/ai-config/save":
+        slot = (payload.get("slot") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        from .camera_ai_config import validate_ai_config
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        treg = TrackerRegistry()
+        presets_map = {p["preset_id"]: p for p in config.list_ai_presets()}
+        raw_cfg = payload.get("ai_config") or {}
+        val = validate_ai_config(raw_cfg, mreg, treg, presets_map)
+        if not val["ok"]:
+            handler._json({
+                "ok": False,
+                "error": "; ".join(val["errors"]),
+                "errors": val["errors"],
+                "warnings": val["warnings"],
+            }, status=400)
+            return True
+
+        norm_cfg = val["config"]
+        line_val = payload.get("line", None)
+        parsed_line = parse_line(line_val) if ("line" in payload and line_val is not None) else None
+        apply_now = bool(payload.get("apply_now", payload.get("apply", False)))
+        start_if_stopped = bool(payload.get("start_if_stopped", False))
+
+        updated_cam = config.save_camera_ai_config(
+            slot=slot,
+            ai_config=norm_cfg,
+            preset_id=norm_cfg.get("preset_id"),
+            purpose=norm_cfg.get("purpose"),
+            sync_legacy_role=True,
+            line=parsed_line,
+        )
+        activity.add(f"{slot}: saved AI configuration ({norm_cfg.get('preset_id') or norm_cfg.get('purpose')})", "camera")
+
+        runtime_result = None
+        rollback_triggered = False
+        was_running = runner.status(slot).get("running", False)
+        hub = state.get("hub")
+        if apply_now and (was_running or start_if_stopped):
+            if hub is not None:
+                hub.close_slot(slot)
+            runtime_result = runner.restart(slot, updated_cam.role, updated_cam.body_reid)
+            if not runtime_result.get("started"):
+                err_txt = runtime_result.get("error") or "Engine failed to initialize with new configuration."
+                if updated_cam.last_working_ai_config:
+                    try:
+                        restored = config.restore_last_working_ai_config(slot)
+                        runner.restart(slot, restored.role, restored.body_reid)
+                        rollback_triggered = True
+                    except Exception:
+                        pass
+                handler._json({
+                    "ok": False,
+                    "error": err_txt,
+                    "rolled_back": rollback_triggered,
+                    "runtime": runtime_result,
+                    "camera": config.camera(slot).as_dict(),
+                }, status=400)
+                return True
+
+        refreshed = config.camera(slot)
+        handler._json({
+            "ok": True,
+            "applied": apply_now and (was_running or start_if_stopped),
+            "warnings": val["warnings"],
+            "resource_warning": runner.check_resource_budget(candidate_slot=slot),
+            "runtime": runtime_result,
+            "camera": refreshed.as_dict() if refreshed else updated_cam.as_dict(),
+        })
+    elif route == "/api/cameras/ai-config/restore":
+        slot = (payload.get("slot") or "").strip()
+        restored = config.restore_last_working_ai_config(slot)
+        was_running = runner.status(slot).get("running", False)
+        apply_now = bool(payload.get("apply_now", payload.get("apply", True)))
+        hub = state.get("hub")
+        if was_running and apply_now and hub is not None:
+            hub.close_slot(slot)
+        runtime_res = runner.restart(slot, restored.role, restored.body_reid) if (was_running and apply_now) else None
+        activity.add(f"{slot}: restored last working AI configuration", "camera")
+        handler._json({"ok": True, "camera": restored.as_dict(), "runtime": runtime_res})
+    elif route == "/api/cameras/ai-config/copy":
+        from_slot = (payload.get("from_slot") or payload.get("source_slot") or "").strip()
+        to_slot = (payload.get("to_slot") or payload.get("target_slot") or "").strip()
+        include_geom = bool(payload.get("include_geometry", False))
+        copied = config.copy_camera_ai_config(from_slot, to_slot, include_geometry=include_geom)
+        activity.add(f"Copied AI config from {from_slot} to {to_slot}", "camera")
+        handler._json({"ok": True, "camera": copied.as_dict()})
+    elif route == "/api/cameras/ai-config/import":
+        slot = (payload.get("slot") or "").strip()
+        from .camera_ai_config import parse_imported_ai_config, validate_ai_config
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        raw_imp = parse_imported_ai_config(payload.get("config") or payload.get("payload") or payload)
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        treg = TrackerRegistry()
+        val = validate_ai_config(raw_imp, mreg, treg, {p["preset_id"]: p for p in config.list_ai_presets()})
+        if not val["ok"]:
+            handler._json({"ok": False, "error": "; ".join(val["errors"]), "errors": val["errors"], "warnings": val["warnings"]}, status=400)
+            return True
+        if slot and bool(payload.get("save_immediately", payload.get("apply", False))):
+            cam = config.save_camera_ai_config(slot, val["config"])
+            handler._json({"ok": True, "ai_config": val["config"], "warnings": val["warnings"], "camera": cam.as_dict()})
+        else:
+            handler._json({"ok": True, "ai_config": val["config"], "warnings": val["warnings"]})
+    elif route == "/api/ai/presets/save":
+        name = (payload.get("name") or "").strip()
+        purpose = (payload.get("purpose") or "custom").strip()
+        desc = (payload.get("description") or "").strip()
+        cfg_obj = payload.get("config") or {}
+        if not name:
+            handler._fail("Preset name is required", 400)
+            return True
+        pid = payload.get("preset_id") or ("custom_" + "".join(ch if ch.isalnum() else "_" for ch in name.lower()).strip("_"))
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        from .camera_ai_config import validate_ai_config
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        treg = TrackerRegistry()
+        val = validate_ai_config(cfg_obj, mreg, treg)
+        if not val["ok"]:
+            handler._json({"ok": False, "error": "; ".join(val["errors"]), "errors": val["errors"]}, status=400)
+            return True
+        val["config"]["preset_id"] = pid
+        val["config"]["is_customized"] = False
+        saved = config.save_ai_preset(pid, name, purpose, val["config"], desc)
+        handler._json({"ok": True, "preset": saved, "presets": config.list_ai_presets()})
+    elif route == "/api/ai/presets/delete":
+        pid = (payload.get("preset_id") or "").strip()
+        ok = config.delete_ai_preset(pid)
+        handler._json({"ok": ok, "presets": config.list_ai_presets()})
+    elif route == "/api/test/load-camera-config":
+        slot = (payload.get("slot") or config.setting("test.camera") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        from .test_config import TestConfigManager
+        mgr = TestConfigManager()
+        ai_cfg = cam.ai_config or {}
+        mod = ai_cfg.get("model", {})
+        det = ai_cfg.get("detection", {})
+        trk = ai_cfg.get("tracking", {})
+        roi = ai_cfg.get("roi", {})
+        new_test_cfg = {
+            "source_camera": slot,
+            "model": {
+                "selected_file": mod.get("file_name", "yolov8s-worldv2_boxes.onnx"),
+                "model_id": mod.get("model_id", "yolov8s_world_logistics"),
+                "architecture": "yolo_world" if "world" in str(mod.get("file_name", "")).lower() else "yolox",
+                "device": "cpu",
+            },
+            "detection": {
+                "target_mode": "objects_only" if det.get("exclude_people_from_counts") else "all_entities",
+                "input_size": int(mod.get("input_size", 640)),
+                "confidence_floor": float(det.get("confidence_threshold", 0.25)),
+                "nms_threshold": float(det.get("nms_iou_threshold", 0.45)),
+                "frame_stride": int(mod.get("frame_stride", 1)),
+                "allowed_classes": list(det.get("target_classes") or []),
+                "min_object_area_pct": float(det.get("min_object_area_pct", 0.25)),
+                "containment_filter_enabled": bool(det.get("containment_filter_enabled", False)),
+            },
+            "roi": {
+                "enabled": bool(roi.get("enabled", False)),
+                "bounds": list(roi.get("bounds") or [0.15, 0.12, 0.85, 0.88]),
+                "polygon": [],
+            },
+            "tracking": {
+                "tracker_id": trk.get("tracker_id", "hungarian_velocity"),
+                "class_aware": bool(trk.get("class_aware", True)),
+                "high_threshold": float(trk.get("high_threshold", 0.25)),
+                "low_threshold": float(trk.get("low_threshold", 0.10)),
+                "min_hits": int(trk.get("min_hits", 2)),
+                "max_age_seconds": float(trk.get("max_age_seconds", 1.5)),
+            },
+            "motion": {"enabled": ai_cfg.get("motion", {}).get("mode", "off") != "off"},
+            "crossing": {
+                "min_hits": int(ai_cfg.get("counting", {}).get("min_hits_before_crossing", 3)),
+                "min_side_dwell": int(ai_cfg.get("counting", {}).get("min_side_dwell", 1)),
+                "min_displacement": 35.0,
+            },
+            "ai_config_snapshot": ai_cfg,
+        }
+        mgr.save_config(new_test_cfg)
+        handler._json({"ok": True, "active_config": mgr.load_config(), "camera": cam.as_dict()})
+    elif route == "/api/test/apply-to-camera":
+        slot = (payload.get("slot") or "").strip()
+        cam = config.camera(slot)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        from .test_config import TestConfigManager
+        from .camera_ai_config import BASE_AI_CONFIG, deep_merge_ai_config, validate_ai_config
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+        from .tracking.tracker_registry import TrackerRegistry
+        tcfg = TestConfigManager().load_config()
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        mreg.discover_models_dir()
+        treg = TrackerRegistry()
+        mod_file = tcfg.get("model", {}).get("selected_file")
+        meta = mreg.get_by_filename(mod_file) if mod_file else None
+        base_cam_cfg = cam.ai_config or deep_merge_ai_config(BASE_AI_CONFIG, {})
+        candidate = deep_merge_ai_config(base_cam_cfg, {
+            "preset_id": base_cam_cfg.get("preset_id", "custom"),
+            "model": {
+                "model_id": meta.model_id if meta else base_cam_cfg.get("model", {}).get("model_id", "yolov8s_world_logistics"),
+                "file_name": mod_file or base_cam_cfg.get("model", {}).get("file_name", "yolov8s-worldv2_boxes.onnx"),
+                "input_size": int(tcfg.get("detection", {}).get("input_size", 640)),
+                "frame_stride": int(tcfg.get("detection", {}).get("frame_stride", 1)),
+            },
+            "detection": {
+                "confidence_threshold": float(tcfg.get("detection", {}).get("confidence_floor", 0.25)),
+                "nms_iou_threshold": float(tcfg.get("detection", {}).get("nms_threshold", 0.45)),
+                "target_classes": list(tcfg.get("detection", {}).get("allowed_classes") or []),
+                "exclude_people_from_counts": tcfg.get("detection", {}).get("target_mode") == "objects_only",
+                "min_object_area_pct": float(tcfg.get("detection", {}).get("min_object_area_pct", 0.25)),
+                "containment_filter_enabled": bool(tcfg.get("detection", {}).get("containment_filter_enabled", False)),
+            },
+            "tracking": {
+                "tracker_id": tcfg.get("tracking", {}).get("tracker_id", "hungarian_velocity"),
+                "class_aware": bool(tcfg.get("tracking", {}).get("class_aware", True)),
+                "high_threshold": float(tcfg.get("tracking", {}).get("high_threshold", 0.25)),
+                "low_threshold": float(tcfg.get("tracking", {}).get("low_threshold", 0.10)),
+                "min_hits": int(tcfg.get("tracking", {}).get("min_hits", 2)),
+                "max_age_seconds": float(tcfg.get("tracking", {}).get("max_age_seconds", 1.5)),
+            },
+        })
+        if payload.get("include_geometry"):
+            candidate["roi"] = tcfg.get("roi", candidate.get("roi", {}))
+        val = validate_ai_config(candidate, mreg, treg, {p["preset_id"]: p for p in config.list_ai_presets()})
+        if not val["ok"]:
+            handler._json({"ok": False, "error": "; ".join(val["errors"]), "errors": val["errors"]}, status=400)
+            return True
+        saved_cam = config.save_camera_ai_config(slot, val["config"])
+        activity.add(f"{slot}: applied tested AI configuration from Test Mode", "camera")
+        if payload.get("apply_now") and runner.status(slot).get("running"):
+            runner.restart(slot, saved_cam.role, saved_cam.body_reid)
+        handler._json({"ok": True, "camera": saved_cam.as_dict(), "warnings": val["warnings"]})
     elif route == "/api/test/line":
         updates = {}
         if "line" in payload:
@@ -1550,6 +2485,21 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
                 import threading
                 threading.Thread(target=_restart_bg, daemon=True).start()
         handler._json({"ok": True})
+    elif route == "/api/test/testnow/start":
+        slot = (payload.get("camera") or config.setting("test.camera") or "").strip()
+        duration = max(5, min(60, int(payload.get("duration") or 20)))
+        if not slot:
+            handler._fail("camera slot required", 400)
+            return True
+        st = runner.status(slot)
+        if not st.get("running") or not st.get("stream_port"):
+            handler._fail("Start Test Mode on this camera before clicking TestNow", 400)
+            return True
+        res = _testnow_start(runner.events_db.parent, slot, int(st["stream_port"]), duration=duration)
+        handler._json(res)
+    elif route == "/api/test/testnow/stop":
+        res = _testnow_stop(runner.events_db.parent)
+        handler._json(res)
     else:
         return False
     return True
@@ -1567,8 +2517,21 @@ def _with_groups(runner, action) -> None:
         store.close()
 
 
-def _restart_if_running(runner, camera, activity: Activity, why: str) -> None:
+def _uses_unified_worker(camera) -> bool:
+    """True when `camera` runs under `src.unified_worker`, which hot-reloads config/line every 1s."""
+    purpose = (getattr(camera, "purpose", None) or "").strip()
+    ai_cfg = getattr(camera, "ai_config", None) or None
+    if purpose == "conveyor_counting" and ai_cfg:
+        mot_mode = (ai_cfg.get("motion", {}).get("mode") or "off").lower()
+        mod_id = (ai_cfg.get("model", {}).get("model_id") or "").lower()
+        return mot_mode != "bright_belt" and mod_id != "bright_belt_motion"
+    return purpose in ("people_counting", "general_detection", "custom") and bool(ai_cfg)
+
+
+def _restart_if_running(runner, camera, activity: Activity, why: str, hub=None) -> None:
     if runner.status(camera.slot).get("running"):
+        if hub is not None:
+            hub.close_slot(camera.slot)
         runner.stop(camera.slot)
         runner.start(camera.slot, camera.role, camera.body_reid)
         activity.add(f"{camera.slot}: restarted -- {why}", "camera")
@@ -1622,3 +2585,483 @@ def overview(state: dict) -> dict:
         "activity": state["activity"].recent(8),
         "password_set": bool(config.setting("console.password")),
     }
+
+
+def _write_test_runtime_json(config: ConfigStore, data_dir: Path, tcfg: dict) -> Path:
+    """Translate TestConfigManager config into a unified worker runtime JSON without mutating any camera."""
+    from .ai.model_registry import ModelRegistry, resolve_default_models_dir
+    from .camera_ai_config import BASE_AI_CONFIG, deep_merge_ai_config
+
+    mreg = ModelRegistry()
+    mreg.set_models_dir(resolve_default_models_dir())
+    mreg.discover_models_dir()
+
+    mod = tcfg.get("model", {})
+    det = tcfg.get("detection", {})
+    trk = tcfg.get("tracking", {})
+    roi = tcfg.get("roi", {})
+    cnt = tcfg.get("crossing", {})
+
+    mod_file = mod.get("selected_file") or "yolov8s-worldv2_boxes.onnx"
+    meta = mreg.get_by_filename(mod_file)
+    model_id = mod.get("model_id") or (meta.model_id if meta else "yolov8s_world_logistics")
+
+    line_str = (config.setting("test.line") or "0.5,0.0,0.5,1.0").strip()
+    flip = config.setting("test.flip") == "1"
+    line_obj = None
+    try:
+        parts = [float(x.strip()) for x in line_str.split(",")]
+        if len(parts) == 4:
+            line_obj = {
+                "p1": [parts[0], parts[1]],
+                "p2": [parts[2], parts[3]],
+                "flip": flip,
+                "mode": "roi" if (abs(parts[2] - parts[0]) >= 0.05 and abs(parts[3] - parts[1]) >= 0.05) else "line",
+            }
+    except Exception:
+        pass
+
+    ai_cfg = deep_merge_ai_config(BASE_AI_CONFIG, {
+        "purpose": "general_detection",
+        "preset_id": "custom",
+        "model": {
+            "model_id": model_id,
+            "file_name": mod_file,
+            "input_size": int(det.get("input_size", 640)),
+            "frame_stride": int(det.get("frame_stride", 1)),
+        },
+        "detection": {
+            "confidence_threshold": float(det.get("confidence_floor", 0.25)),
+            "nms_iou_threshold": float(det.get("nms_threshold", 0.45)),
+            "target_classes": list(det.get("allowed_classes") or []),
+            "exclude_people_from_counts": det.get("target_mode") == "objects_only",
+            "min_object_area_pct": float(det.get("min_object_area_pct", 0.25)),
+            "containment_filter_enabled": bool(det.get("containment_filter_enabled", False)),
+        },
+        "roi": {
+            "enabled": bool(roi.get("enabled", False)),
+            "mode": "rectangle",
+            "bounds": list(roi.get("bounds") or [0.15, 0.12, 0.85, 0.88]),
+        },
+        "tracking": {
+            "tracker_id": trk.get("tracker_id", "hungarian_velocity"),
+            "class_aware": bool(trk.get("class_aware", True)),
+            "high_threshold": float(trk.get("high_threshold", 0.25)),
+            "low_threshold": float(trk.get("low_threshold", 0.10)),
+            "min_hits": int(trk.get("min_hits", 2)),
+            "max_age_seconds": float(trk.get("max_age_seconds", 1.5)),
+        },
+        "counting": {
+            "enabled": True,
+            "direction": "both",
+            "min_hits_before_crossing": int(cnt.get("min_hits", 3)),
+            "min_side_dwell": int(cnt.get("min_side_dwell", 1)),
+        },
+    })
+    out_path = data_dir / "test_runtime_cfg.json"
+    out_path.write_text(json.dumps({"ai_config": ai_cfg, "line": line_obj, "counting_line": "vertical"}, indent=2), encoding="utf-8")
+    return out_path
+
+
+def _kill_stale_test_processes(exclude_pid: int | None = None) -> list[int]:
+    """Find and terminate any orphaned or duplicate test_mode.py or unified test video processes."""
+    killed = []
+    try:
+        import subprocess
+        cmd = ["wmic", "process", "where", "name='python.exe'", "get", "ProcessId,CommandLine", "/format:csv"]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5.0)
+        for line in res.stdout.splitlines():
+            if "test_mode" in line or "__test_video__" in line:
+                parts = line.strip().split(",")
+                if parts and parts[-1].isdigit():
+                    pid = int(parts[-1])
+                    if pid != exclude_pid and pid != os.getpid():
+                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True)
+                        killed.append(pid)
+    except Exception:
+        pass
+    return killed
+
+
+_TESTNOW_LOCK = threading.Lock()
+_TESTNOW_STATE: dict = {
+    "active": False,
+    "stop_flag": False,
+    "session_id": None,
+    "camera": "",
+    "started_at": 0.0,
+    "duration": 20,
+    "frames_captured": 0,
+    "start_in": 0,
+    "start_out": 0,
+    "end_in": 0,
+    "end_out": 0,
+    "timeline_url": None,
+    "summary_path": None,
+    "error": None,
+}
+
+
+def _testnow_build_timeline(session_dir: Path, tiles: list) -> str | None:
+    if not tiles:
+        return None
+    try:
+        import cv2
+        import numpy as np
+
+        cols = 4 if len(tiles) >= 4 else max(1, len(tiles))
+        rows_n = (len(tiles) + cols - 1) // cols
+        padded = list(tiles)
+        while len(padded) < rows_n * cols:
+            padded.append(np.zeros_like(tiles[0]))
+        grid = np.vstack([np.hstack(padded[r * cols : (r + 1) * cols]) for r in range(rows_n)])
+        out_path = session_dir / "timeline.jpg"
+        cv2.imwrite(str(out_path), grid, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        latest = session_dir.parent / "latest_timeline.jpg"
+        try:
+            latest.write_bytes(out_path.read_bytes())
+        except Exception:
+            pass
+        return f"/media?path=data/snapshots/testnow/{session_dir.name}/timeline.jpg"
+    except Exception:
+        return None
+
+
+def _testnow_worker(data_dir: Path, session_id: str, camera: str, stream_port: int, duration: int) -> None:
+    import urllib.request
+    import cv2
+    import numpy as np
+
+    base_dir = data_dir / "snapshots" / "testnow"
+    session_dir = base_dir / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+
+    tiles = []
+    entries = []
+    base_in, base_out = None, None
+    last_in, last_out = 0, 0
+
+    try:
+        for sec in range(duration):
+            with _TESTNOW_LOCK:
+                if _TESTNOW_STATE.get("stop_flag"):
+                    break
+            t0 = time.perf_counter()
+            ts_str = datetime.now().strftime("%H:%M:%S")
+
+            counts = {}
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{stream_port}/counts", timeout=1.5) as r:
+                    raw_c = r.read().decode("utf-8").strip()
+                    if raw_c:
+                        counts = json.loads(raw_c)
+            except Exception:
+                pass
+            if not counts:
+                sf = data_dir / "test_state.json"
+                if sf.is_file():
+                    try:
+                        counts = json.loads(sf.read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+
+            cur_in = int(counts.get("in", 0) or 0)
+            cur_out = int(counts.get("out", 0) or 0)
+            if base_in is None:
+                base_in, base_out = cur_in, cur_out
+                with _TESTNOW_LOCK:
+                    _TESTNOW_STATE["start_in"] = base_in
+                    _TESTNOW_STATE["start_out"] = base_out
+            last_in, last_out = cur_in, cur_out
+
+            ann_img = None
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{stream_port}/shot.jpg", timeout=2.5) as r:
+                    ann_bytes = r.read()
+                (session_dir / f"sec_{sec:02d}_annotated.jpg").write_bytes(ann_bytes)
+                ann_img = cv2.imdecode(np.frombuffer(ann_bytes, np.uint8), cv2.IMREAD_COLOR)
+            except Exception:
+                pass
+
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{stream_port}/raw.jpg", timeout=2.5) as r:
+                    raw_bytes = r.read()
+                (session_dir / f"sec_{sec:02d}_raw.jpg").write_bytes(raw_bytes)
+            except Exception:
+                pass
+
+            tracks = counts.get("active_track_list", []) or []
+            entry = {
+                "sec": sec,
+                "time": ts_str,
+                "in": cur_in,
+                "out": cur_out,
+                "delta_in": cur_in - (base_in or 0),
+                "delta_out": cur_out - (base_out or 0),
+                "fps": counts.get("fps", 0.0),
+                "det_ms": counts.get("det_latency_ms", 0.0),
+                "tracks": [
+                    {
+                        "id": t.get("track_id"),
+                        "label": t.get("label"),
+                        "score": t.get("score"),
+                        "side": t.get("side"),
+                        "hits": t.get("hits"),
+                        "box": t.get("box"),
+                        "product": t.get("product_name"),
+                    }
+                    for t in tracks
+                ],
+            }
+            entries.append(entry)
+
+            if ann_img is not None:
+                tile = cv2.resize(ann_img, (480, 270))
+                cv2.rectangle(tile, (0, 240), (480, 270), (15, 20, 30), -1)
+                cv2.putText(
+                    tile,
+                    f"t={sec:02d}s ({ts_str}) IN:+{entry['delta_in']} OUT:+{entry['delta_out']} trks:{len(tracks)}",
+                    (8, 261),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.50,
+                    (0, 230, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+                tiles.append(tile)
+
+            with _TESTNOW_LOCK:
+                _TESTNOW_STATE["frames_captured"] = len(entries)
+                _TESTNOW_STATE["end_in"] = last_in
+                _TESTNOW_STATE["end_out"] = last_out
+
+            elapsed = time.perf_counter() - t0
+            if elapsed < 1.0:
+                time.sleep(1.0 - elapsed)
+
+        timeline_url = _testnow_build_timeline(session_dir, tiles)
+        summary_data = {
+            "session_id": session_id,
+            "camera": camera,
+            "frames_captured": len(entries),
+            "delta_in": last_in - (base_in or 0),
+            "delta_out": last_out - (base_out or 0),
+            "timeline_url": timeline_url,
+            "entries": entries,
+        }
+        summary_file = session_dir / "telemetry.json"
+        summary_file.write_text(json.dumps(summary_data, indent=2), encoding="utf-8")
+        try:
+            (base_dir / "latest_telemetry.json").write_text(json.dumps(summary_data, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+        with _TESTNOW_LOCK:
+            _TESTNOW_STATE["timeline_url"] = timeline_url
+            _TESTNOW_STATE["summary_path"] = str(summary_file)
+            _TESTNOW_STATE["active"] = False
+            _TESTNOW_STATE["stop_flag"] = False
+    except Exception as exc:
+        with _TESTNOW_LOCK:
+            _TESTNOW_STATE["error"] = str(exc)
+            _TESTNOW_STATE["active"] = False
+            _TESTNOW_STATE["stop_flag"] = False
+
+
+def _testnow_start(data_dir: Path, camera: str, stream_port: int, duration: int = 20) -> dict:
+    with _TESTNOW_LOCK:
+        if _TESTNOW_STATE.get("active"):
+            return _testnow_status_unlocked(data_dir)
+        session_id = "session_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+        _TESTNOW_STATE.update({
+            "active": True,
+            "stop_flag": False,
+            "session_id": session_id,
+            "camera": camera,
+            "started_at": time.time(),
+            "duration": duration,
+            "frames_captured": 0,
+            "start_in": 0,
+            "start_out": 0,
+            "end_in": 0,
+            "end_out": 0,
+            "timeline_url": None,
+            "summary_path": None,
+            "error": None,
+        })
+    threading.Thread(
+        target=_testnow_worker,
+        args=(data_dir, session_id, camera, stream_port, duration),
+        daemon=True,
+    ).start()
+    return _testnow_status(data_dir)
+
+
+def _testnow_stop(data_dir: Path) -> dict:
+    with _TESTNOW_LOCK:
+        if _TESTNOW_STATE.get("active"):
+            _TESTNOW_STATE["stop_flag"] = True
+    # Wait briefly for timeline image to finalize
+    for _ in range(25):
+        time.sleep(0.15)
+        with _TESTNOW_LOCK:
+            if not _TESTNOW_STATE.get("active"):
+                break
+    return _testnow_status(data_dir)
+
+
+def _testnow_status_unlocked(data_dir: Path) -> dict:
+    active = bool(_TESTNOW_STATE.get("active"))
+    elapsed = int(max(0, time.time() - (_TESTNOW_STATE.get("started_at") or 0))) if active else 0
+    timeline_url = _TESTNOW_STATE.get("timeline_url")
+    if not timeline_url and (data_dir / "snapshots" / "testnow" / "latest_timeline.jpg").is_file():
+        timeline_url = "/media?path=data/snapshots/testnow/latest_timeline.jpg"
+    return {
+        "ok": True,
+        "active": active,
+        "session_id": _TESTNOW_STATE.get("session_id"),
+        "camera": _TESTNOW_STATE.get("camera"),
+        "elapsed": elapsed,
+        "duration": int(_TESTNOW_STATE.get("duration") or 20),
+        "frames_captured": int(_TESTNOW_STATE.get("frames_captured") or 0),
+        "delta_in": int((_TESTNOW_STATE.get("end_in") or 0) - (_TESTNOW_STATE.get("start_in") or 0)),
+        "delta_out": int((_TESTNOW_STATE.get("end_out") or 0) - (_TESTNOW_STATE.get("start_out") or 0)),
+        "timeline_url": timeline_url,
+        "error": _TESTNOW_STATE.get("error"),
+    }
+
+
+def _testnow_status(data_dir: Path) -> dict:
+    with _TESTNOW_LOCK:
+        return _testnow_status_unlocked(data_dir)
+
+
+def handle_video_upload(handler, route: str, state: dict) -> None:
+    """Stream incoming video file from HTTP request body and optionally start processing."""
+    from urllib.parse import parse_qs, urlparse
+    from .video_delivery_processor import UPLOADS_DIR, VideoDeliveryProcessor
+
+    parsed = urlparse(handler.path)
+    qs = parse_qs(parsed.query)
+
+    def q_get(k: str, default: str = "") -> str:
+        vals = qs.get(k, [])
+        return vals[0] if vals else default
+
+    filename = (
+        q_get("filename")
+        or handler.headers.get("X-File-Name")
+        or f"conveyor_video_{int(time.time())}.mp4"
+    )
+    # Sanitize filename
+    clean_name = os.path.basename(filename).replace(" ", "_")
+    if not clean_name.lower().endswith((".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v")):
+        clean_name += ".mp4"
+
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    target_path = UPLOADS_DIR / clean_name
+
+    content_length = int(handler.headers.get("Content-Length") or 0)
+    if content_length <= 0:
+        handler._fail("No video content received (Content-Length is 0)", 400)
+        return
+
+    # Stream write in 64 KB chunks directly to disk
+    remaining = content_length
+    chunk_size = 64 * 1024
+    try:
+        with open(target_path, "wb") as f:
+            while remaining > 0:
+                n = min(chunk_size, remaining)
+                chunk = handler.rfile.read(n)
+                if not chunk:
+                    break
+                f.write(chunk)
+                remaining -= len(chunk)
+
+        log.info(f"Uploaded video saved: {target_path} ({content_length} bytes)")
+
+        # Direct Benchmark Lab Video Upload & Catalog Registration
+        if route == "/api/benchmark/videos/upload" or q_get("benchmark") in ("1", "true"):
+            from .benchmarking.db import BenchmarkDatabase
+            from .benchmarking.dataset import VideoDatasetManager
+            b_db = BenchmarkDatabase()
+            b_mgr = VideoDatasetManager(b_db)
+            tags = q_get("tags") or "custom_upload"
+            meta = b_mgr.index_single_video(str(target_path), tags=tags)
+            exp_bags_str = q_get("expected_bags") or q_get("expected_total")
+            exp_count = 7
+            if exp_bags_str:
+                try:
+                    exp_count = int(exp_bags_str)
+                    b_db.set_ground_truth(
+                        annotation_id=f"gt_{meta['video_id']}",
+                        video_id=meta["video_id"],
+                        expected_total=exp_count,
+                        expected_in=exp_count,
+                        expected_out=0,
+                        notes="Uploaded via Benchmark Lab"
+                    )
+                except (ValueError, TypeError):
+                    pass
+            meta["expected_total"] = exp_count
+            meta["expected_total_count"] = exp_count
+            state["activity"].add(f"Registered benchmark video {clean_name} ({meta['video_id']})", "benchmark")
+            handler._json({
+                "ok": True,
+                "video_id": meta["video_id"],
+                "video_name": target_path.name,
+                "video_path": str(target_path),
+                "metadata": meta,
+                "message": f"Video successfully uploaded and indexed for benchmarking: {meta['video_id']}"
+            })
+            return
+
+        # Auto-start if requested
+        auto_start = q_get("auto_start", "1") in ("1", "true", "yes")
+        ref = q_get("ref") or f"VIDEO-{target_path.stem}"
+        build = q_get("build", "live").lower()
+        preset_id = q_get("preset_id") or None
+        cam_slot = q_get("camera_slot") or None
+        line = q_get("line", "0.5,0.0,0.5,1.0")
+        flip = q_get("flip", "0") in ("1", "true")
+        both_ways = q_get("both_ways", "1") not in ("0", "false")
+        show_directions = q_get("show_directions", "0") in ("1", "true")
+        pacing = q_get("pacing", "realtime").lower()
+
+        ai_config = None
+        if cam_slot:
+            c_obj = config.camera(cam_slot)
+            if c_obj and c_obj.ai_config:
+                ai_config = c_obj.ai_config
+                preset_id = preset_id or c_obj.preset_id
+
+        if auto_start:
+            proc = VideoDeliveryProcessor.instance()
+            job = proc.create_and_start_job(
+                video_path=target_path,
+                ref=ref,
+                build=build,
+                line=line,
+                flip=flip,
+                both_ways=both_ways,
+                pacing=pacing,
+                show_directions=show_directions,
+                preset_id=preset_id,
+                ai_config=ai_config,
+            )
+            state["activity"].add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
+            handler._json({"ok": True, "job": job.to_dict(), "video_path": str(target_path)})
+        else:
+            handler._json({
+                "ok": True,
+                "video_path": str(target_path),
+                "video_name": target_path.name,
+                "size_mb": round(content_length / (1024 * 1024), 2),
+            })
+    except Exception as e:
+        log.exception(f"Video upload failed: {e}")
+        handler._fail(f"Video upload failed: {e}", 500)
+
+
+

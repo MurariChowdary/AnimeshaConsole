@@ -75,6 +75,7 @@ STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; char
                 ".html": "text/html; charset=utf-8"}
 
 BOUNDARY = "frame"
+SERVER_BOOT_ID = secrets.token_hex(6)
 
 # A preview stream with nobody watching is a wasted RTSP session on a camera
 # that has few to give, so it is torn down this long after the last reader
@@ -105,8 +106,9 @@ CREATE INDEX IF NOT EXISTS idx_review_event ON review_actions(event_id);
 class _Preview:
     """One camera's substream, decoded once and fanned out to every viewer."""
 
-    def __init__(self, source: str) -> None:
+    def __init__(self, source: str, recovery_hooks: dict | None = None) -> None:
         self._source = source
+        self._hooks = recovery_hooks
         self._condition = threading.Condition()
         self._jpeg: bytes | None = None
         self._error: str | None = None
@@ -117,7 +119,14 @@ class _Preview:
 
     def _run(self) -> None:
         try:
-            capture = ResilientCapture(self._source, max_attempts=2)
+            capture = ResilientCapture(
+                self._source,
+                max_attempts=4,
+                source_resolver=self._hooks["source_resolver"] if self._hooks else None,
+                on_reconnect=self._hooks["on_reconnect"] if self._hooks else None,
+                on_failure=self._hooks["on_failure"] if self._hooks else None,
+                allow_initial_offline=bool(self._hooks),
+            )
         except CameraError as error:
             with self._condition:
                 self._error = str(error)
@@ -195,23 +204,61 @@ class PreviewHub:
 
     def service_stream(self, slot: str) -> str | None:
         """The running capture service's frame endpoint, if there is one."""
-        if self._runner is None:
-            return None
-        status = self._runner.status(slot)
-        port = status.get("stream_port") if status.get("running") else None
+        port = None
+        if self._runner is not None:
+            status = self._runner.status(slot)
+            if status.get("running"):
+                port = status.get("stream_port")
+        if not port:
+            # Fallback to test_state.json if Test Mode is running
+            try:
+                state_file = Path("data/test_state.json")
+                if state_file.is_file():
+                    data = json.loads(state_file.read_text(encoding="utf-8"))
+                    if time.time() - float(data.get("updated", 0)) < 8.0:
+                        cam = data.get("camera", "")
+                        if not slot or not cam or cam == slot:
+                            port = data.get("stream_port")
+            except Exception:
+                pass
         return f"http://127.0.0.1:{port}/shot.jpg" if port else None
+
+    def is_configured(self, slot: str) -> bool:
+        return self._config.camera(slot) is not None
+
+    def close_slot(self, slot: str) -> bool:
+        """Close any direct RTSP preview session held for `slot` so a worker can claim the camera."""
+        if not slot:
+            return False
+        closed = False
+        with self._lock:
+            preview = self._previews.pop(slot, None)
+            if preview is not None:
+                preview.close()
+                closed = True
+        if closed:
+            time.sleep(0.15)
+        return closed
 
     def get(self, slot: str) -> _Preview | None:
         camera = self._config.camera(slot)
         if camera is None:
             return None
-        source = camera.source(PREVIEW_SUBTYPE, host=resolve_host(camera))
+        # Never open a direct RTSP connection if a capture service or test mode is active
+        if self.service_stream(slot):
+            return None
+        if self._runner and self._runner.status(slot).get("running"):
+            return None
+        from .config_store import build_camera_recovery_hooks
+        resolved = resolve_host(camera, scan=False, config_db=self._config.path)
+        source = camera.source(PREVIEW_SUBTYPE, host=resolved)
         if source is None:
             return None
+        hooks = build_camera_recovery_hooks(slot, config_db=self._config.path, subtype=PREVIEW_SUBTYPE)
         with self._lock:
             preview = self._previews.get(slot)
             if preview is None or preview.finished:
-                preview = _Preview(source)
+                preview = _Preview(source, recovery_hooks=hooks)
                 self._previews[slot] = preview
             return preview
 
@@ -635,33 +682,55 @@ def enrol_from_event(image_path: str, name: str, known_faces: Path) -> str:
 
 
 def probe_camera(camera: Camera, scan: bool = False) -> dict:
-    """Try to open a camera and report what came back, never raising.
+    """Try to open a camera and report what came back, never raising."""
+    from .camera import _probe_rtsp_auth_failed
+    from .discovery_manager import get_discovery_manager
 
-    A camera that is off is an ordinary state of the world rather than a server
-    error -- the same stance `camera_info.collect()` takes -- so this always
-    returns a dictionary the settings page can render.
-    """
-    host = resolve_host(camera, scan=scan)
-    source = camera.source(host=host)
+    mgr = get_discovery_manager()
+    res = mgr.resolve_camera(
+        slot=camera.slot,
+        mac=camera.mac,
+        fixed_host=camera.host,
+        previous_ip=(camera.connection_state or {}).get("resolved_ip"),
+        scan=scan,
+        force_refresh=scan,
+        manual_rediscover=scan,
+        expected_serial=camera.onvif_serial,
+    )
+    host = res.ip
+    source = camera.source(host=host) if host else None
     if source is None:
-        if camera.mac:
-            return {"ok": False, "error":
-                    f"MAC {camera.mac} is not in the ARP cache -- press "
-                    f"Find on network to sweep the subnet for it"}
-        return {"ok": False, "error": "no address or MAC configured"}
+        return {
+            "ok": False,
+            "status": res.status,
+            "error": res.error or f"MAC {camera.mac} not found on network — click Rediscover Camera to scan.",
+        }
     started = time.perf_counter()
     try:
         capture = ResilientCapture(source, max_attempts=1)
     except CameraError as error:
-        return {"ok": False, "error": str(error), "source": mask_credentials(source)}
+        auth_bad = _probe_rtsp_auth_failed(source)
+        return {
+            "ok": False,
+            "status": "Authentication Failed" if auth_bad else "Stream Unavailable",
+            "host": host,
+            "error": "Authentication failed: check username and password" if auth_bad else mask_credentials(str(error)),
+            "source": mask_credentials(source),
+        }
     try:
         ok, frame = capture.read()
         if not ok or frame is None:
-            return {"ok": False, "error": "opened, but no frame arrived",
-                    "source": mask_credentials(source)}
+            return {
+                "ok": False,
+                "status": "Stream Unavailable",
+                "host": host,
+                "error": "opened, but no frame arrived",
+                "source": mask_credentials(source),
+            }
         height, width = frame.shape[:2]
         return {
             "ok": True,
+            "status": "Connected",
             "width": width,
             "height": height,
             "took_ms": round((time.perf_counter() - started) * 1000),
@@ -673,13 +742,20 @@ def probe_camera(camera: Camera, scan: bool = False) -> dict:
 
 
 def camera_payload(camera: Camera) -> dict:
-    """as_dict() plus wherever the camera actually is at the moment.
-
-    The ARP cache is a local file read, so this is cheap enough to do on every
-    listing; the subnet sweep that would populate it on a miss is not, and
-    stays behind the Find on network button.
-    """
-    return {**camera.as_dict(), "resolved_ip": resolve_host(camera) or ""}
+    """as_dict() plus current resolved IP & safe non-secret connection telemetry."""
+    resolved = resolve_host(camera) or ""
+    conn = dict(camera.connection_state or {})
+    if not resolved and conn.get("resolved_ip") and conn.get("status") in ("Offline", "Discovering", "Reconnecting", "Identity Mismatch", "Authentication Failed", "Stream Unavailable"):
+        pass
+    elif resolved:
+        conn.setdefault("resolved_ip", resolved)
+    return {
+        **camera.as_dict(),
+        "resolved_ip": resolved,
+        "connection_mode": "fixed" if (camera.host and camera.host.strip()) else "mac_auto",
+        "connection_status": conn.get("status") or ("Connected" if resolved else "Offline"),
+        "connection_state": conn,
+    }
 
 
 def camera_payload_with_status(camera: Camera, runner: Runner) -> dict:
@@ -842,7 +918,10 @@ def build_handler(state: dict):
                 elif route == "/api/people":
                     self._json({"people": people(known_faces)})
                 elif route == "/api/cameras":
-                    self._json({"cameras": [camera_payload_with_status(c, runner) for c in config.cameras()]})
+                    self._json({
+                        "cameras": [camera_payload_with_status(c, runner) for c in config.cameras()],
+                        "console_id": SERVER_BOOT_ID,
+                    })
                 elif route == "/api/settings":
                     self._json({"settings": config.settings()})
                 elif route == "/face":
@@ -854,10 +933,13 @@ def build_handler(state: dict):
                     self._serve_mjpeg(one("slot"))
                 else:
                     self._fail("not found", 404)
-            except BrokenPipeError:
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
             except Exception as error:  # a broken page beats a dead server
-                self._fail(str(error), 500)
+                try:
+                    self._fail(str(error), 500)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
 
         def _serve_image(self, raw: str) -> None:
             resolved = resolve_image(raw)
@@ -886,12 +968,24 @@ def build_handler(state: dict):
 
         def _serve_snapshot(self, slot: str, raw: bool = False) -> None:
             # A running service is the only source we will use for that
-            # camera. If it has no frame this instant -- restarting, or the
-            # first poll after an idle spell -- say so and let the next poll
-            # retry. Quietly opening a direct connection instead would be the
-            # second RTSP session this whole path exists to avoid.
-            if hub.service_stream(slot):
-                frame = self._service_frame(slot, raw=raw)
+            # camera. During config save / restart, the worker needs several
+            # seconds to load models and connect RTSP before its first frame
+            # arrives, so poll up to 18s before returning 503.
+            def _service_active() -> bool:
+                if hub.service_stream(slot):
+                    return True
+                return bool(runner and runner.status(slot).get("running"))
+
+            if _service_active():
+                frame = None
+                deadline = time.monotonic() + 18.0
+                while time.monotonic() < deadline:
+                    frame = self._service_frame(slot, raw=raw)
+                    if frame is not None:
+                        break
+                    if not _service_active():
+                        break
+                    time.sleep(0.4)
                 if frame is None:
                     self._fail("the capture service has no frame yet", 503)
                     return
@@ -899,7 +993,10 @@ def build_handler(state: dict):
                 return
             preview = hub.get(slot)
             if preview is None:
-                self._fail("unknown or unconfigured camera", 404)
+                if hub.is_configured(slot):
+                    self._fail("camera is offline -- no frame available right now", 503)
+                else:
+                    self._fail("unknown or unconfigured camera", 404)
                 return
             frame = preview.frame()
             if frame is None:
@@ -908,25 +1005,42 @@ def build_handler(state: dict):
             self._send(frame, "image/jpeg")
 
         def _serve_mjpeg(self, slot: str) -> None:
+            # If the capture service is active or warming up, wait briefly for it
+            for _ in range(10):
+                if hub.service_stream(slot):
+                    self._serve_mjpeg_from_service(slot)
+                    return
+                st = runner.status(slot) if runner else {}
+                if not st.get("running"):
+                    if hub.service_stream(slot):
+                        self._serve_mjpeg_from_service(slot)
+                        return
+                    break
+                time.sleep(0.4)
+
             if hub.service_stream(slot):
                 self._serve_mjpeg_from_service(slot)
                 return
+
             preview = hub.get(slot)
             if preview is None:
-                self._fail("unknown or unconfigured camera", 404)
+                if hub.is_configured(slot):
+                    self._fail("camera is offline -- no frame available right now", 503)
+                else:
+                    self._fail("unknown or unconfigured camera", 404)
                 return
             first = preview.frame()
             if first is None:
                 self._fail(preview.error or "no frame from that camera", 503)
                 return
-            self.send_response(200)
-            self.send_header(
-                "Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}"
-            )
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            frame = first
             try:
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}"
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                frame = first
                 while not preview.finished:
                     self.wfile.write(f"--{BOUNDARY}\r\n".encode())
                     self.wfile.write(b"Content-Type: image/jpeg\r\n")
@@ -948,25 +1062,43 @@ def build_handler(state: dict):
             MJPEG keeps one code path for "where does a frame come from", and
             the console is on the same machine so the extra hop is loopback.
             """
-            first = self._service_frame(slot)
+            first = None
+            # Allow up to 20 seconds for capture service to warm up and produce its first frame
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                first = self._service_frame(slot)
+                if first is not None:
+                    break
+                status = runner.status(slot) if runner else {}
+                if not status.get("running") and not hub.service_stream(slot):
+                    break
+                time.sleep(0.4)
+
             if first is None:
                 self._fail("the capture service has no frame yet", 503)
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            frame = first
             try:
-                while frame is not None:
-                    self.wfile.write(f"--{BOUNDARY}\r\n".encode())
-                    self.wfile.write(b"Content-Type: image/jpeg\r\n")
-                    self.wfile.write(f"Content-Length: {len(frame)}\r\n\r\n".encode())
-                    self.wfile.write(frame)
-                    self.wfile.write(b"\r\n")
-                    time.sleep(0.2)
+                self.send_response(200)
+                self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                frame = first
+                misses = 0
+                while misses < 80:
+                    if frame is not None:
+                        self.wfile.write(f"--{BOUNDARY}\r\n".encode())
+                        self.wfile.write(b"Content-Type: image/jpeg\r\n")
+                        self.wfile.write(f"Content-Length: {len(frame)}\r\n\r\n".encode())
+                        self.wfile.write(frame)
+                        self.wfile.write(b"\r\n")
+                        self.wfile.flush()
+                        misses = 0
+                    else:
+                        misses += 1
+                    time.sleep(0.15)
                     frame = self._service_frame(slot)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
             self.close_connection = True
 
@@ -974,10 +1106,13 @@ def build_handler(state: dict):
 
         def do_POST(self) -> None:
             route = urlparse(self.path).path.rstrip("/") or "/"
+            if not self._gate(route):
+                return
+            if route in ("/api/deliveries/upload_video", "/api/benchmark/videos/upload"):
+                site_api.handle_video_upload(self, route, state)
+                return
             payload = self._body()
             try:
-                if not self._gate(route):
-                    return
                 if site_api.handle_post(self, route, payload, state):
                     pass
                 elif route == "/api/cameras":
@@ -988,11 +1123,15 @@ def build_handler(state: dict):
                     # change nothing until someone thought to press Stop/Start.
                     # The old slot is the one running if this edit renamed it.
                     previous = editing or camera.slot
+                    hub.close_slot(previous)
+                    if camera.slot != previous:
+                        hub.close_slot(camera.slot)
                     if runner.status(previous).get("running"):
                         runner.stop(previous)
                         runner.start(camera.slot, camera.role, camera.body_reid)
                     self._json({"camera": camera_payload_with_status(camera, runner)})
                 elif route == "/api/cameras/delete":
+                    hub.close_slot(payload.get("slot", ""))
                     if not config.delete_camera(payload.get("slot", "")):
                         self._fail("no such camera", 404)
                         return
@@ -1005,6 +1144,7 @@ def build_handler(state: dict):
                     if camera is None:
                         self._fail("no such camera", 404)
                         return
+                    hub.close_slot(slot)
                     self._json(runner.start(slot, camera.role, camera.body_reid))
                 elif route == "/api/cameras/stop":
                     self._json(runner.stop(payload.get("slot", "")))
@@ -1082,7 +1222,13 @@ def build_handler(state: dict):
             )
             if not candidate.mac and not candidate.host:
                 raise ValueError("enter a MAC address to look up")
-            found = resolve_host(candidate, scan=bool(payload.get("scan")))
+            found = resolve_host(
+                candidate,
+                scan=bool(payload.get("scan")),
+                force_refresh=bool(payload.get("scan")),
+                manual_rediscover=bool(payload.get("scan")),
+                config_db=config.path,
+            )
             self._json({"ip": found or "", "mac": candidate.mac or ""})
 
         def _event_row(self, event_id: int) -> sqlite3.Row | None:

@@ -57,3 +57,27 @@ obj/
 .idea/
 Thumbs.db
 [Dd]esktop.ini
+
+# AI Models, Weights, Backups, Scratch & Training Artifacts
+scratch/
+_backups/
+checkpoints/
+test_screenshots/
+models/
+weights/
+datasets/
+runs/
+training_runs/
+*.onnx
+*.pt
+*.pth
+*.safetensors
+*.npz
+
+# Uploaded / Test Video Footage
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+

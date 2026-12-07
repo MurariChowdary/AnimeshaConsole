@@ -346,11 +346,54 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
             animation: shimmer 1.2s infinite; border-radius: 8px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
-/* ---------------------------------------------------------------- line editor */
-.line-editor { position: relative; border-radius: var(--radius); overflow: hidden; background: #070b14; cursor: crosshair; user-select: none; }
-.line-editor img { display: block; width: 100%; }
-.line-editor svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.line-editor .hint { position: absolute; left: 12px; bottom: 12px; }
+/* ---------------------------------------------------------------- line editor & video studio viewport */
+.video-studio-viewport {
+  position: relative;
+  width: 100%;
+  max-height: 480px;
+  min-height: 260px;
+  background: radial-gradient(circle at center, #0f172a 0%, #020617 100%);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: inset 0 2px 14px rgba(0, 0, 0, 0.7);
+  padding: 12px;
+}
+.line-editor {
+  position: relative;
+  max-height: 456px;
+  max-width: 100%;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #000;
+  cursor: crosshair;
+  user-select: none;
+  display: inline-flex;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+.line-editor img {
+  display: block;
+  max-height: 456px;
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.line-editor svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.line-editor .hint {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+}
 
 /* ---------------------------------------------------------------- login */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 24px;
@@ -833,4 +876,256 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Delivery Inspection & Classification Report */
+.delivery-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.delivery-kpi-card {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.delivery-kpi-val {
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.delivery-kpi-lbl {
+  font-size: 12px;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.item-snap-thumb {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid var(--line);
+  background: var(--surface-3);
+  display: block;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.item-snap-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  z-index: 10;
+  position: relative;
+}
+
+.grid-report-tile {
+  background: var(--surface-2);
+  border: 2px solid #22c55e;
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.grid-report-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+.grid-report-tile.touching {
+  border-color: #ef4444;
+}
+.grid-report-header {
+  padding: 8px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.grid-report-header .title {
+  font-size: 13.5px;
+  font-weight: 700;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.grid-report-header .subtitle {
+  font-size: 12px;
+  color: #16a34a;
+  font-weight: 600;
+}
+.grid-report-tile.touching .grid-report-header .subtitle {
+  color: #ef4444;
+}
+.grid-report-pic {
+  aspect-ratio: 4 / 3;
+  width: 100%;
+  position: relative;
+  background: #000;
+  cursor: pointer;
+}
+.grid-report-pic img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.grid-report-footer {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+/* ==================================================================
+   CAMERA-CENTRIC AI CONFIGURATION & UNIFIED PIPELINE TELEMETRY
+   ================================================================== */
+
+.drawer.wide {
+  width: min(1040px, 100vw);
+}
+
+.ai-section-card {
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.ai-workflow-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.ai-workflow-step {
+  font-weight: 600;
+  color: #7dd3fc;
+}
+.ai-workflow-sep {
+  color: var(--ink-4);
+}
+
+.ai-purpose-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.ai-purpose-card {
+  text-align: left;
+  background: var(--surface);
+  border: 1.5px solid var(--line);
+  border-radius: 9px;
+  padding: 12px;
+  cursor: pointer;
+  color: var(--ink);
+  display: grid;
+  gap: 4px;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+.ai-purpose-card:hover {
+  border-color: rgba(99, 102, 241, 0.55);
+}
+.ai-purpose-card.on {
+  border-color: var(--brand);
+  background: rgba(99, 102, 241, 0.14);
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.2);
+}
+.ai-purpose-card .title {
+  font-weight: 700;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.ai-purpose-card .desc {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  line-height: 1.35;
+}
+
+details.ai-advanced-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+details.ai-advanced-box > summary {
+  cursor: pointer;
+  padding: 13px 16px;
+  font-weight: 700;
+  font-size: 13.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  list-style: none;
+  background: rgba(15, 23, 42, 0.45);
+  user-select: none;
+}
+details.ai-advanced-box > summary::-webkit-details-marker {
+  display: none;
+}
+details.ai-advanced-box[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+.ai-advanced-body {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.ai-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.ai-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+.ai-stage-box {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.ai-stage-box .k {
+  font-size: 11px;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.ai-stage-box .v {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-top: 2px;
 }

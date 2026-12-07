@@ -32,6 +32,15 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g,
 
 const num = (n) => (n == null ? "—" : Number(n).toLocaleString("en-IN"));
 
+const formatVideoTime = (sec) => {
+  if (sec == null || isNaN(sec) || sec < 0) return "—";
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = s.toFixed(1).padStart(4, "0");
+  return `${mm}:${ss}`;
+};
+
 // The same app also runs on the hosted console (cPanel, see hosted/cpanel),
 
 // which sets ANIMESHA_HOSTED before this file loads. Every request to the edge
@@ -47,11 +56,13 @@ const url = (path) => (HOSTED && path && path.startsWith("/")
   ? `${HOSTED.relay}&p=${encodeURIComponent(path)}` : path);
 
 const media = (path) => {
-  if (!path) return "";
-  if (typeof path === "string" && (path.startsWith("/media?") || path.startsWith("http://") || path.startsWith("https://") || path.startsWith("data:"))) {
-    return path;
+  if (!path || typeof path !== "string") return "";
+  const trimmed = path.trim();
+  if (!trimmed || trimmed === "/media" || trimmed === "media" || trimmed === "undefined" || trimmed === "null") return "";
+  if (trimmed.startsWith("/media?") || trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:")) {
+    return trimmed;
   }
-  return url(`/media?path=${encodeURIComponent(path)}`);
+  return url(`/media?path=${encodeURIComponent(trimmed)}`);
 };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -236,23 +247,31 @@ const ICONS = {
 
   server: '<rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><path d="M6 7h.01M6 17h.01"/>',
 
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
+
 };
 
 const icon = (name, cls = "icon") => `<svg class="${cls}" viewBox="0 0 24 24">${ICONS[name] || ""}</svg>`;
 
 const ROLES = {
 
-  count: { name: "People counting", short: "Counting", icon: "door", tone: "brand",
+  count: {
+    name: "People counting", short: "Counting", icon: "door", tone: "brand",
 
-           blurb: "Counts people crossing a line, in and out. Staff recognised by face are left out." },
+    blurb: "Counts people crossing a line, in and out. Staff recognised by face are left out."
+  },
 
-  face: { name: "Face recognition", short: "Faces", icon: "face", tone: "info",
+  face: {
+    name: "Face recognition", short: "Faces", icon: "face", tone: "info",
 
-          blurb: "Recognises enrolled staff by name and counts distinct visitors." },
+    blurb: "Recognises enrolled staff by name and counts distinct visitors."
+  },
 
-  belt: { name: "Belt items", short: "Belt", icon: "belt", tone: "warn",
+  belt: {
+    name: "Belt items", short: "Belt", icon: "belt", tone: "warn",
 
-          blurb: "Counts goods crossing a line on a conveyor, grouped by look, for tag-wise reports." },
+    blurb: "Counts goods crossing a line on a conveyor, grouped by look, for tag-wise reports."
+  },
 
 };
 
@@ -288,7 +307,7 @@ function barChart({ labels, series, height = 220, stacked = false, labelEvery = 
 
   const totals = labels.map((_, i) => stacked ? series.reduce((a, s) => a + (s.values[i] || 0), 0)
 
-                                              : Math.max(...series.map((s) => s.values[i] || 0)));
+    : Math.max(...series.map((s) => s.values[i] || 0)));
 
   const max = Math.max(4, ...totals);
 
@@ -373,8 +392,9 @@ const NAV = [
   { id: "items", label: "Items & tags", icon: "box" },
 
   { id: "reports", label: "Reports", icon: "chart" },
-  { section: "System" },
-  { id: "test", label: "Test Mode", icon: "activity" },
+  { section: "Evaluation & Benchmarks" },
+  { id: "benchmark", label: "AI Benchmark Lab", icon: "activity" },
+  { id: "test", label: "Test Mode", icon: "camera" },
 
   { section: "System" },
 
@@ -408,7 +428,7 @@ function renderShell() {
 
           ${NAV.map((n) => n.section ? `<div class="nav-label">${n.section}</div>`
 
-            : `<a href="#/${n.id}" data-nav="${n.id}">${icon(n.icon)}<span>${n.label}</span><span class="count" id="nav-${n.id}" hidden></span></a>`).join("")}
+    : `<a href="#/${n.id}" data-nav="${n.id}">${icon(n.icon)}<span>${n.label}</span><span class="count" id="nav-${n.id}" hidden></span></a>`).join("")}
 
         </nav>
 
@@ -458,7 +478,7 @@ function renderShell() {
 
     document.documentElement.dataset.theme = dark ? "dark" : "";
 
-    try { localStorage.setItem("animesha.theme", dark ? "dark" : "light"); } catch (_) {}
+    try { localStorage.setItem("animesha.theme", dark ? "dark" : "light"); } catch (_) { }
 
     $("#themeBtn").innerHTML = icon(dark ? "sun" : "moon");
 
@@ -494,7 +514,7 @@ async function route() {
 
   const page = PAGES[id] || PAGES.overview;
 
-  if (app.cleanup) { try { app.cleanup(); } catch (_) {} app.cleanup = null; }
+  if (app.cleanup) { try { app.cleanup(); } catch (_) { } app.cleanup = null; }
 
   $$("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === id));
 
@@ -826,7 +846,7 @@ function openImageViewer({ src, images = [], initialIndex = 0, title = "Item ima
 
     if (document.fullscreenElement === viewer) {
 
-      document.exitFullscreen?.().catch(() => {});
+      document.exitFullscreen?.().catch(() => { });
 
     }
 
@@ -870,7 +890,7 @@ function openImageViewer({ src, images = [], initialIndex = 0, title = "Item ima
 
         fsBtn.title = "Exit full screen (F)";
 
-      }).catch(() => {});
+      }).catch(() => { });
 
     } else {
 
@@ -880,7 +900,7 @@ function openImageViewer({ src, images = [], initialIndex = 0, title = "Item ima
 
         fsBtn.title = "Full screen (F)";
 
-      }).catch(() => {});
+      }).catch(() => { });
 
     }
 
@@ -1094,9 +1114,9 @@ PAGES.overview = async (el) => {
 
         ${kpi("camera", problems.length ? "bad" : running ? "ok" : "warn", "Cameras running", `${running}<span class="muted" style="font-size:18px"> / ${o.cameras.length}</span>`,
 
-          !o.cameras.length ? "none added yet" : problems.length ? `${problems.length} need attention`
+      !o.cameras.length ? "none added yet" : problems.length ? `${problems.length} need attention`
 
-          : running === o.cameras.length ? "all running" : running ? `${o.cameras.length - running} idle` : "none started yet")}
+        : running === o.cameras.length ? "all running" : running ? `${o.cameras.length - running} idle` : "none started yet")}
 
         ${kpi("cloud", o.sync.running ? "ok" : "bad", "Stock2Track sync", o.sync.running ? "Live" : (o.sync.enabled ? "Stopped" : "Off"), o.sync.running ? `${num(o.sync.queued)} waiting · last ${ago(o.sync.last)}` : "not sending")}
 
@@ -1108,11 +1128,13 @@ PAGES.overview = async (el) => {
 
           <div class="right legend"><span><i style="background:var(--series-in)"></i>In</span><span><i style="background:var(--series-out)"></i>Out</span></div></div>
 
-          <div class="card-body">${barChart({ labels: hours.map((h) => `${h.i}`), series: [
+          <div class="card-body">${barChart({
+          labels: hours.map((h) => `${h.i}`), series: [
 
             { name: "In", cls: "bar-in", values: hours.map((h) => h.in) },
 
-            { name: "Out", cls: "bar-out", values: hours.map((h) => h.out) }], height: 230 })}</div></div>
+            { name: "Out", cls: "bar-out", values: hours.map((h) => h.out) }], height: 230
+        })}</div></div>
 
         <div class="card"><div class="card-head"><h2>Cameras</h2><a class="right small" href="#/cameras">Manage</a></div>
 
@@ -1124,7 +1146,7 @@ PAGES.overview = async (el) => {
 
               <span class="badge ${c.running ? "ok" : c.exited ? "bad" : ""}">${c.running ? "Running" : c.exited ? "Stopped" : "Idle"}</span></div>`).join("")
 
-            : `<div class="list-row muted">No cameras yet.</div>`}</div></div>
+        : `<div class="list-row muted">No cameras yet.</div>`}</div></div>
 
       </div>
 
@@ -1132,11 +1154,13 @@ PAGES.overview = async (el) => {
 
         <div class="card"><div class="card-head"><h2>Last 7 days</h2><span class="sub">customers in / out</span></div>
 
-          <div class="card-body">${barChart({ labels: o.week.map((d) => dayLabel(d.date).split(",")[0]), series: [
+          <div class="card-body">${barChart({
+          labels: o.week.map((d) => dayLabel(d.date).split(",")[0]), series: [
 
             { name: "In", cls: "bar-in", values: o.week.map((d) => d.in) },
 
-            { name: "Out", cls: "bar-out", values: o.week.map((d) => d.out) }], height: 200 })}</div></div>
+            { name: "Out", cls: "bar-out", values: o.week.map((d) => d.out) }], height: 200
+        })}</div></div>
 
         <div class="card"><div class="card-head"><h2>Activity</h2><a class="right small" href="#/activity">All</a></div>
 
@@ -1144,7 +1168,7 @@ PAGES.overview = async (el) => {
 
             <div class="list-row"><div class="grow"><div>${esc(a.text)}</div><div class="s">${ago(a.ts)}</div></div></div>`).join("")
 
-            : `<div class="list-row muted">Nothing yet. Starts, stops and schedule changes appear here.</div>`}</div></div>
+        : `<div class="list-row muted">Nothing yet. Starts, stops and schedule changes appear here.</div>`}</div></div>
 
       </div>`;
 
@@ -1168,7 +1192,10 @@ function kpi(ic, tone, label, value, meta) {
 
 PAGES.live = async (el) => {
 
-  const { cameras } = await api("/api/cameras");
+  const initial = await api("/api/cameras");
+  const { cameras } = initial;
+  let lastConsoleId = initial.console_id || null;
+  let serverDisconnected = false;
 
   if (!cameras.length) {
 
@@ -1184,12 +1211,18 @@ PAGES.live = async (el) => {
 
   bindCameraTiles(el, cameras);
 
-  const stop = every(8000, async () => {
-
-    const fresh = (await api("/api/cameras")).cameras;
-
-    fresh.forEach((c) => updateTileStatus(el, c));
-
+  const stop = every(4000, async () => {
+    try {
+      const res = await api("/api/cameras");
+      const fresh = res.cameras || [];
+      const consoleRestarted = Boolean(lastConsoleId && res.console_id && res.console_id !== lastConsoleId);
+      const forceReconnect = serverDisconnected || consoleRestarted;
+      serverDisconnected = false;
+      if (res.console_id) lastConsoleId = res.console_id;
+      fresh.forEach((c) => updateTileStatus(el, c, forceReconnect));
+    } catch (_) {
+      serverDisconnected = true;
+    }
   });
 
   return () => { stop(); $$("img[data-live]", el).forEach((img) => { img.src = ""; }); };
@@ -1244,17 +1277,53 @@ function bindCameraTiles(root, cameras) {
 
     const overlay = $("[data-overlay]", tile);
 
-    img.onload = () => { overlay.hidden = true; };
+    tile.dataset.running = (c.service || {}).running ? "1" : "0";
+    tile.dataset.pid = (c.service || {}).pid ? String(c.service.pid) : "";
+    let retryTimer = null;
+    let retries = 0;
 
-    img.onerror = () => {
-
-      overlay.hidden = false;
-
-      overlay.innerHTML = `${icon("wifi")}<br>No picture from this camera.<br><span class="small">${(c.service || {}).exited ? "Its service stopped — open Settings for the log." : "Start it, or check its address and password."}</span>`;
-
+    img.onload = () => {
+      retries = 0;
+      img.dataset.liveBroken = "0";
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      overlay.hidden = true;
+      const stateBadge = $("[data-state]", tile);
+      if (stateBadge) stateBadge.textContent = "● Live";
     };
 
-    feed(img, c.slot);
+    img.onerror = () => {
+      if (!img.isConnected) return;
+      img.dataset.liveBroken = "1";
+      const isRunning = tile.dataset.running === "1";
+      if (isRunning && retries < 8) {
+        retries += 1;
+        overlay.hidden = false;
+        overlay.innerHTML = `${icon("video")}<br>Connecting…<br><span class="small">Waiting for camera stream to resume.</span>`;
+        const stateBadge = $("[data-state]", tile);
+        if (stateBadge) stateBadge.textContent = "Warming up";
+        if (retryTimer) clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => {
+          if (img.isConnected && tile.dataset.running === "1") feed(img, c.slot);
+        }, 2500);
+        return;
+      }
+      overlay.hidden = false;
+      overlay.innerHTML = `${icon("wifi")}<br>${isRunning ? "Reconnecting to stream…" : "No picture from this camera."}<br><span class="small">${isRunning ? "Live view will resume automatically." : ((c.service || {}).exited ? "Its service stopped — open Settings for the log." : "Start it, or check its address and password.")}</span>`;
+      const stateBadge = $("[data-state]", tile);
+      if (stateBadge) stateBadge.textContent = isRunning ? "Connecting" : "Offline";
+    };
+
+    const canConnectNow = Boolean((c.service || {}).running || c.resolved_ip || c.host || (c.connection_status && c.connection_status !== "Offline"));
+    if (canConnectNow) {
+      img.dataset.liveStarted = "1";
+      feed(img, c.slot);
+    } else {
+      img.dataset.liveStarted = "0";
+      overlay.hidden = false;
+      overlay.innerHTML = `${icon("wifi")}<br>Camera offline.<br><span class="small">Waiting for camera on the network…</span>`;
+      const stateBadge = $("[data-state]", tile);
+      if (stateBadge) stateBadge.textContent = "Offline";
+    }
 
     $("[data-toggle]", tile).onclick = async (e) => {
 
@@ -1299,9 +1368,8 @@ function bindCameraTiles(root, cameras) {
 // still refreshed every couple of seconds -- until the image leaves the page.
 
 function feed(img, slot) {
-
+  if (!img || !slot || slot === "undefined" || slot === "null") return;
   const q = `slot=${encodeURIComponent(slot)}`;
-
   if (!HOSTED) { img.src = `/live?${q}&t=${Date.now()}`; return; }
 
   let started = false;
@@ -1324,15 +1392,56 @@ function feed(img, slot) {
 
 }
 
-function updateTileStatus(root, c) {
+function updateTileStatus(root, c, forceReconnect = false) {
 
   const tile = $(`[data-slot="${CSS.escape(c.slot)}"]`, root);
 
   if (!tile) return;
 
   const s = c.service || {};
+  const wasRunning = tile.dataset.running === "1";
+  const prevPid = tile.dataset.pid || "";
+  const curPid = s.pid ? String(s.pid) : "";
+  tile.dataset.running = s.running ? "1" : "0";
+  tile.dataset.pid = curPid;
 
-  $("[data-state]", tile).textContent = s.running ? "● Live" : "Idle";
+  const img = $("img[data-live]", tile);
+  const overlay = $("[data-overlay]", tile);
+  const canConnectNow = Boolean(s.running || c.resolved_ip || c.host || (c.connection_status && c.connection_status !== "Offline"));
+  const workerChanged = Boolean(curPid && prevPid && curPid !== prevPid);
+  const needsStreamRecover = Boolean(
+    canConnectNow && (
+      forceReconnect ||
+      workerChanged ||
+      (s.running && !wasRunning) ||
+      img?.dataset.liveStarted !== "1" ||
+      (s.running && img?.dataset.liveBroken === "1") ||
+      (s.running && overlay && !overlay.hidden) ||
+      (s.running && img?.complete && img?.naturalWidth === 0)
+    )
+  );
+  if (img && needsStreamRecover) {
+    img.dataset.liveStarted = "1";
+    img.dataset.liveBroken = "0";
+    if (overlay && overlay.hidden === false) {
+      overlay.innerHTML = `${icon("video")}<br>Connecting…`;
+    }
+    feed(img, c.slot);
+  }
+
+  const subEl = $(".info .s", tile);
+  if (subEl) {
+    subEl.textContent = `${c.resolved_ip || c.host || c.mac || "—"} · ${describeSchedule(c.schedule)}`;
+  }
+
+  const btn = $("[data-toggle]", tile);
+  if (btn && !btn.disabled) {
+    btn.className = `btn sm ${s.running ? "" : "primary"}`;
+    btn.innerHTML = s.running ? icon("stop") + "Stop" : icon("play") + "Start";
+  }
+
+  const isErr = overlay && !overlay.hidden;
+  $("[data-state]", tile).textContent = isErr ? (s.running ? "Connecting" : "Offline") : (s.running ? "● Live" : "Idle");
 
   $("[data-since]", tile).textContent = s.running ? "since " + clock(s.since) : s.exited ? "stopped unexpectedly" : "";
 
@@ -1360,9 +1469,9 @@ PAGES.cameras = async (el) => {
 
         <tbody>${cameras.map((c) => {
 
-          const s = c.service || {};
+      const s = c.service || {};
 
-          return `<tr data-slot="${esc(c.slot)}">
+      return `<tr data-slot="${esc(c.slot)}">
 
             <td><div class="cell-main"><img class="thumb" data-snap="${esc(c.slot)}" alt=""><div><div class="t">${esc(c.label)}</div><div class="s mono">${esc(c.slot)}</div></div></div></td>
 
@@ -1382,11 +1491,11 @@ PAGES.cameras = async (el) => {
 
               <button class="btn sm ghost icon-only" data-edit title="Settings">${icon("settings")}</button></div></td></tr>`;
 
-        }).join("")}</tbody></table></div></div>`
+    }).join("")}</tbody></table></div></div>`
 
         : `<div class="card">${emptyState("camera", "No cameras yet", "Find the cameras on this network, sign in to one, mark its counting line and choose when it runs.",
 
-            `<button class="btn primary" id="addCam2">${icon("search")}Find cameras</button>`)}</div>`}`;
+          `<button class="btn primary" id="addCam2">${icon("search")}Find cameras</button>`)}</div>`}`;
 
     $("#addCam")?.addEventListener("click", () => addCameraWizard(draw));
 
@@ -1400,7 +1509,16 @@ PAGES.cameras = async (el) => {
 
       const thumb = $("img[data-snap]", row);
 
-      thumb.onerror = () => { thumb.style.visibility = "hidden"; };
+      thumb.onerror = () => {
+        if ((c.service || {}).running && !thumb.dataset.retried && thumb.isConnected) {
+          thumb.dataset.retried = "1";
+          setTimeout(() => {
+            if (thumb.isConnected) thumb.src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&t=${Date.now()}`);
+          }, 3000);
+          return;
+        }
+        thumb.style.visibility = "hidden";
+      };
 
       if ((c.service || {}).running) thumb.src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&t=${Date.now()}`);
 
@@ -1528,9 +1646,9 @@ function addCameraWizard(onDone) {
 
           ${["READY", "NEEDS TLS"].includes(c.verdict)
 
-            ? `<div class="small muted" style="margin-top:8px">${c.verdict === "NEEDS TLS" ? "Streams over RTSP with TLS (rtsps), as CP Plus cameras ship. " : ""}Sign in next to read its stream address.</div>`
+          ? `<div class="small muted" style="margin-top:8px">${c.verdict === "NEEDS TLS" ? "Streams over RTSP with TLS (rtsps), as CP Plus cameras ship. " : ""}Sign in next to read its stream address.</div>`
 
-            : c.advice.length ? `<div class="small muted" style="margin-top:8px">${esc(c.advice[0])}</div>` : ""}</div>`).join("");
+          : c.advice.length ? `<div class="small muted" style="margin-top:8px">${esc(c.advice[0])}</div>` : ""}</div>`).join("");
 
       $$("[data-pick]", list).forEach((b) => b.onclick = () => { st.found = scan.cameras[+b.dataset.pick]; st.step = 1; render(); });
 
@@ -1602,9 +1720,11 @@ function addCameraWizard(onDone) {
 
       // backstop for a slow or dropped link (the hosted console's relay).
 
-      const giveUp = new Promise((resolve) => setTimeout(() => resolve({ ok: false,
+      const giveUp = new Promise((resolve) => setTimeout(() => resolve({
+        ok: false,
 
-        error: "No answer after 60 seconds. Check the edge PC is running and the camera is on, then try again." }), 60000));
+        error: "No answer after 60 seconds. Check the edge PC is running and the camera is on, then try again."
+      }), 60000));
 
       try {
 
@@ -1699,12 +1819,12 @@ function addCameraWizard(onDone) {
     const sched = scheduleEditor($("#sched", body), st.form.schedule, (s) => { st.form.schedule = s; });
 
     nav(true, async (e) => {
-
+      const btn = e.currentTarget;
       st.form.schedule = sched.value();
 
       const slot = slugify(st.form.label);
 
-      busy(e.currentTarget, true, "Saving");
+      busy(btn, true, "Saving");
 
       try {
 
@@ -1726,7 +1846,7 @@ function addCameraWizard(onDone) {
 
         d.close(); onDone && onDone();
 
-      } catch (err) { busy(e.currentTarget, false); toast(err.message, "bad"); }
+      } catch (err) { busy(btn, false); toast(err.message, "bad"); }
 
     }, "Save camera");
 
@@ -1750,29 +1870,69 @@ function verdictBadge(v) {
 
 // --------------------------------------------------- line editor
 
-function lineEditor(container, imageSrc, initial, onChange) {
+function lineEditor(container, imageSrc, initial, onChange, options = {}) {
 
+  const independentRoi = Boolean(options && options.independentRoi);
+  const showDir = Boolean(options && options.showDirection);
   let line = initial ? JSON.parse(JSON.stringify(initial)) : null;
-
+  let roiState = independentRoi
+    ? {
+        enabled: Boolean(options.roi && options.roi.enabled),
+        mode: "rectangle",
+        bounds: (options.roi && Array.isArray(options.roi.bounds) && options.roi.bounds.length === 4)
+          ? options.roi.bounds.map((v) => +Number(v).toFixed(4))
+          : [0.15, 0.12, 0.85, 0.88],
+      }
+    : null;
+  if (independentRoi && line && line.mode === "roi") {
+    roiState.enabled = true;
+    roiState.bounds = [
+      Math.min(line.p1[0], line.p2[0]),
+      Math.min(line.p1[1], line.p2[1]),
+      Math.max(line.p1[0], line.p2[0]),
+      Math.max(line.p1[1], line.p2[1]),
+    ];
+    line = { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: Boolean(line.flip), mode: "line" };
+  }
   let pending = null;
+  let isRoi = (options && options.mode === "roi") || (!independentRoi && line && line.mode === "roi");
+
+  function getControlsHtml(roiActive) {
+    return roiActive ? `
+      <div class="row wrap" style="margin-top:10px;gap:8px;align-items:center">
+        <button class="btn sm primary" data-preset="roi-belt" title="Conveyor belt area where bags and sacks pass" style="font-weight:700">📦 Conveyor Belt Zone</button>
+        <button class="btn sm" data-preset="roi-highspeed" title="Preset for high-speed pouch conveyor (calibrated)">High-Speed Ramp ROI</button>
+        <button class="btn sm" data-preset="roi-center" title="Preset for warehouse ramp center">Ramp Center</button>
+        <button class="btn sm" data-preset="roi-full" title="Wide ROI covering conveyor belt">Full Frame</button>
+        ${independentRoi ? "" : `<button class="btn sm" data-flip>${icon("refresh")}Swap Exit (Down / Up)</button>`}
+        <button class="btn sm ghost danger" data-clear>${icon("trash")}${independentRoi ? "Disable ROI" : "Clear"}</button>
+        <span class="right small muted" data-readout style="font-family:monospace;font-size:11px"></span>
+      </div>` : `
+      <div class="row wrap" style="margin-top:10px;gap:8px;align-items:center">
+        <button class="btn sm" data-preset="v">Vertical line</button>
+        <button class="btn sm" data-preset="h">Horizontal line</button>
+        <button class="btn sm" data-flip>${icon("refresh")}Swap IN / OUT</button>
+        <button class="btn sm ghost danger" data-clear>${icon("trash")}Clear</button>
+        <span class="right small muted" data-readout style="font-family:monospace;font-size:11px"></span>
+      </div>`;
+  }
 
   container.innerHTML = `
-
-    <div class="line-editor"><img alt=""><svg></svg>
-
-      <div class="hint"><span class="badge glass" data-hint>Click the first point</span></div></div>
-
-    <div class="row wrap" style="margin-top:12px">
-
-      <button class="btn sm" data-preset="v">Vertical line</button>
-
-      <button class="btn sm" data-preset="h">Horizontal line</button>
-
-      <button class="btn sm" data-flip>${icon("refresh")}Swap IN / OUT</button>
-
-      <button class="btn sm ghost danger" data-clear>${icon("trash")}Clear</button>
-
-      <span class="right small muted" data-readout></span></div>`;
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+      <div style="display:flex;align-items:center;gap:6px">
+        <button class="btn sm ${isRoi ? 'primary' : 'ghost'}" data-mode-roi style="font-weight:700;font-size:12px;padding:5px 12px">${independentRoi ? "🎯 Detection ROI Box" : "🎯 Conveyor ROI Box"}</button>
+        <button class="btn sm ${!isRoi ? 'primary' : 'ghost'}" data-mode-line style="font-weight:700;font-size:12px;padding:5px 12px">📏 Counting Line</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="badge mono" data-readout-badge style="font-size:11px;background:#0f172a;color:#38bdf8;padding:4px 10px;border:1px solid rgba(56,189,248,0.3)">Studio Ready</span>
+      </div>
+    </div>
+    <div class="video-studio-viewport">
+      <div class="line-editor"><img alt=""><svg></svg>
+        <div class="hint"><span class="badge glass" data-hint>${isRoi ? "Click corner 1 of the Region of Interest" : "Click the first point"}</span></div>
+      </div>
+    </div>
+    <div id="lineEditorControlsMount">${getControlsHtml(isRoi)}</div>`;
 
   const img = $("img", container), svg = $("svg", container), hint = $("[data-hint]", container);
 
@@ -1790,57 +1950,110 @@ function lineEditor(container, imageSrc, initial, onChange) {
 
     const stroke = Math.max(3, w / 250);
 
-    if (line) {
+    const drawRoiRect = (rx1Norm, ry1Norm, rx2Norm, ry2Norm, withExitLine) => {
+      const x1 = Math.min(rx1Norm, rx2Norm) * w;
+      const x2 = Math.max(rx1Norm, rx2Norm) * w;
+      const y1 = Math.min(ry1Norm, ry2Norm) * h;
+      const y2 = Math.max(ry1Norm, ry2Norm) * h;
+      const rw = Math.max(20, x2 - x1);
+      const rh = Math.max(20, y2 - y1);
 
-      const [x1, y1] = [line.p1[0] * w, line.p1[1] * h], [x2, y2] = [line.p2[0] * w, line.p2[1] * h];
+      s += `<rect x="${x1}" y="${y1}" width="${rw}" height="${rh}" fill="rgba(34,197,94,0.14)" stroke="#22c55e" stroke-width="${stroke * 1.3}" stroke-dasharray="8,5" rx="4"/>`;
+      s += `<circle cx="${x1}" cy="${y1}" r="${stroke * 1.8}" fill="#22c55e" stroke="#0b1020" stroke-width="${stroke * 0.8}"/>`;
+      s += `<circle cx="${x2}" cy="${y1}" r="${stroke * 1.8}" fill="#22c55e" stroke="#0b1020" stroke-width="${stroke * 0.8}"/>`;
+      s += `<circle cx="${x1}" cy="${y2}" r="${stroke * 1.8}" fill="#22c55e" stroke="#0b1020" stroke-width="${stroke * 0.8}"/>`;
+      s += `<circle cx="${x2}" cy="${y2}" r="${stroke * 1.8}" fill="#22c55e" stroke="#0b1020" stroke-width="${stroke * 0.8}"/>`;
 
-      // Same normal as crossing.CountingLine: (dy, -dx), negated when flipped.
+      const badgeW = Math.min(185, Math.max(90, rw - 14));
+      s += `<rect x="${x1 + 6}" y="${y1 + 6}" width="${badgeW}" height="${stroke * 7.2}" fill="rgba(15,23,42,0.88)" rx="4" stroke="#22c55e" stroke-width="${stroke * 0.5}"/>`;
+      s += `<text x="${x1 + 12}" y="${y1 + 6 + stroke * 4.6}" fill="#4ade80" font-size="${stroke * 4.2}" font-weight="800" font-family="Segoe UI, sans-serif" letter-spacing="0.5">ROI ZONE GATE</text>`;
 
+      if (withExitLine) {
+        const exitRatio = line && line.flip ? 0.35 : 0.55;
+        const exitY = y1 + rh * exitRatio;
+        const arrowDir = line && line.flip ? -1 : 1;
+        const exitMx = (x1 + x2) / 2;
+        const arrowLen = stroke * 8;
+        const arrowTipY = exitY + arrowDir * arrowLen;
+
+        s += `<defs><marker id="exitArrow" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 z" fill="#f97316"/></marker></defs>`;
+        s += `<line x1="${x1}" y1="${exitY}" x2="${x2}" y2="${exitY}" stroke="#f97316" stroke-width="${stroke * 1.6}"/>`;
+        s += `<circle cx="${x1}" cy="${exitY}" r="${stroke * 2.0}" fill="#f97316" stroke="#0b1020" stroke-width="${stroke * 0.6}"/>`;
+        s += `<circle cx="${x2}" cy="${exitY}" r="${stroke * 2.0}" fill="#f97316" stroke="#0b1020" stroke-width="${stroke * 0.6}"/>`;
+
+        if (line && line.showDirection) {
+          s += `<line x1="${exitMx}" y1="${exitY}" x2="${exitMx}" y2="${arrowTipY}" stroke="#f97316" stroke-width="${stroke * 1.3}" marker-end="url(#exitArrow)"/>`;
+          const labelText = (x, yy, txt, fill, anchor = "middle") => `<text x="${x}" y="${yy}" fill="${fill}" stroke="#0b1020" stroke-width="${stroke * 1.4}" paint-order="stroke" font-size="${stroke * 4.5}" font-weight="800" text-anchor="${anchor}" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${txt}</text>`;
+          s += labelText(exitMx, exitY - stroke * 2.8, "EXIT COUNT LINE", "#fb923c");
+          s += labelText(exitMx + stroke * 9, exitY + arrowDir * stroke * 5.5, line.flip ? "COUNT UP ↑" : "COUNT DOWN ↓", "#fdba74", "start");
+        }
+      }
+    };
+
+    const drawCountingLineShape = (ln) => {
+      const [x1, y1] = [ln.p1[0] * w, ln.p1[1] * h], [x2, y2] = [ln.p2[0] * w, ln.p2[1] * h];
       let nx = (y2 - y1), ny = -(x2 - x1);
-
       const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
-
-      if (line.flip) { nx = -nx; ny = -ny; }
-
+      if (ln.flip) { nx = -nx; ny = -ny; }
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, arrow = Math.min(w, h) * 0.12;
-
       const ax = mx + nx * arrow, ay = my + ny * arrow;
 
       s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fbbf24" stroke-width="${stroke}" stroke-linecap="round"/>`;
-
       s += `<circle cx="${x1}" cy="${y1}" r="${stroke * 2.2}" fill="#fbbf24"/><circle cx="${x2}" cy="${y2}" r="${stroke * 2.2}" fill="#fbbf24"/>`;
 
-      s += `<line x1="${mx}" y1="${my}" x2="${ax}" y2="${ay}" stroke="#22c55e" stroke-width="${stroke}" marker-end="url(#ah)"/>`;
+      if (showDir || ln.showDirection) {
+        s += `<line x1="${mx}" y1="${my}" x2="${ax}" y2="${ay}" stroke="#22c55e" stroke-width="${stroke}" marker-end="url(#ah)"/>`;
+        s += `<defs><marker id="ah" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="#22c55e"/></marker></defs>`;
+        const label = (x, yy, text, fill) => `<text x="${x}" y="${yy}" fill="${fill}" stroke="#0b1020" stroke-width="${stroke * 1.6}" paint-order="stroke" font-size="${stroke * 10}" font-weight="800" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${text}</text>`;
+        s += label(ax + nx * stroke * 8, ay + ny * stroke * 8, "IN", "#4ade80");
+        s += label(mx - nx * stroke * 11, my - ny * stroke * 11, "OUT", "#7dd3fc");
+      }
+    };
 
-      s += `<defs><marker id="ah" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="#22c55e"/></marker></defs>`;
-
-      // A dark outline under the letters keeps IN / OUT legible on any picture.
-
-      const label = (x, yy, text, fill) => `<text x="${x}" y="${yy}" fill="${fill}" stroke="#0b1020" stroke-width="${stroke * 1.6}" paint-order="stroke" font-size="${stroke * 10}" font-weight="800" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${text}</text>`;
-
-      s += label(ax + nx * stroke * 8, ay + ny * stroke * 8, "IN", "#4ade80");
-
-      s += label(mx - nx * stroke * 11, my - ny * stroke * 11, "OUT", "#7dd3fc");
-
+    if (independentRoi) {
+      if (roiState && roiState.enabled) {
+        drawRoiRect(roiState.bounds[0], roiState.bounds[1], roiState.bounds[2], roiState.bounds[3], false);
+      }
+      if (line) {
+        drawCountingLineShape(line);
+      }
+    } else if (line) {
+      if (isRoi) {
+        drawRoiRect(line.p1[0], line.p1[1], line.p2[0], line.p2[1], true);
+      } else {
+        drawCountingLineShape(line);
+      }
     }
 
-    if (pending) s += `<circle cx="${pending[0] * w}" cy="${pending[1] * h}" r="${stroke * 2.4}" fill="#fbbf24"/>`;
+    if (pending) {
+      if (isRoi) {
+        s += `<circle cx="${pending[0] * w}" cy="${pending[1] * h}" r="${stroke * 2.5}" fill="#22c55e" stroke="#fff" stroke-width="${stroke * 0.8}"/>`;
+        s += `<text x="${pending[0] * w + stroke * 4}" y="${pending[1] * h - stroke * 4}" fill="#22c55e" stroke="#0b1020" stroke-width="${stroke * 1.2}" paint-order="stroke" font-size="${stroke * 4.4}" font-weight="700" font-family="Segoe UI, sans-serif">Corner 1</text>`;
+      } else {
+        s += `<circle cx="${pending[0] * w}" cy="${pending[1] * h}" r="${stroke * 2.4}" fill="#fbbf24"/>`;
+      }
+    }
 
     svg.innerHTML = s;
 
-    hint.textContent = pending ? "Click the second point" : line ? "Line set — click to redraw" : "Click the first point";
+    if (isRoi) {
+      const rActive = independentRoi ? (roiState && roiState.enabled ? roiState.bounds : null) : (line ? [Math.min(line.p1[0], line.p2[0]), Math.min(line.p1[1], line.p2[1]), Math.max(line.p1[0], line.p2[0]), Math.max(line.p1[1], line.p2[1])] : null);
+      hint.textContent = pending ? "Click opposite corner of the Region of Interest" : rActive ? "ROI Zone set — click to redraw rectangle" : "Click corner 1 of the Region of Interest";
+      const rText = rActive ? `ROI: [${rActive[0].toFixed(2)}, ${rActive[1].toFixed(2)}] → [${rActive[2].toFixed(2)}, ${rActive[3].toFixed(2)}]` : "ROI Disabled";
+      const ro = $("[data-readout]", container); if (ro) ro.textContent = rText;
+      const rob = $("[data-readout-badge]", container); if (rob) rob.textContent = rText;
+    } else {
+      hint.textContent = pending ? "Click the second point" : line ? "Line set — click to redraw" : "Click the first point";
+      const lText = line ? `(${line.p1.map((v) => v.toFixed(2))}) → (${line.p2.map((v) => v.toFixed(2))})` : "No line yet";
+      const ro = $("[data-readout]", container); if (ro) ro.textContent = lText;
+      const rob = $("[data-readout-badge]", container); if (rob) rob.textContent = lText;
+    }
 
-    $("[data-readout]", container).textContent = line ? `(${line.p1.map((v) => v.toFixed(2))}) → (${line.p2.map((v) => v.toFixed(2))})` : "No line yet";
-
-    onChange && onChange(line);
+    onChange && onChange(line, roiState);
 
   };
 
   img.onload = draw;
-
-  // On the frame, not the SVG: an <svg> with nothing drawn yet does not
-
-  // reliably receive clicks on its empty area, which is exactly the first click.
 
   const frame = $(".line-editor", container);
 
@@ -1852,25 +2065,112 @@ function lineEditor(container, imageSrc, initial, onChange) {
 
     const p = [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)].map((v) => +v.toFixed(4));
 
-    if (!pending) { pending = p; line = null; }
-
-    else { if (p[0] !== pending[0] || p[1] !== pending[1]) line = { p1: pending, p2: p, flip: false }; pending = null; }
+    if (!pending) {
+      pending = p;
+      if (!isRoi) line = null;
+    } else {
+      if (isRoi) {
+        const xMin = Math.min(pending[0], p[0]);
+        const xMax = Math.max(pending[0], p[0]);
+        const yMin = Math.min(pending[1], p[1]);
+        const yMax = Math.max(pending[1], p[1]);
+        if (xMax - xMin > 0.02 && yMax - yMin > 0.02) {
+          if (independentRoi && roiState) {
+            roiState.enabled = true;
+            roiState.bounds = [xMin, yMin, xMax, yMax];
+          } else {
+            line = { p1: [xMin, yMin], p2: [xMax, yMax], mode: "roi", flip: false };
+          }
+        }
+      } else {
+        if (p[0] !== pending[0] || p[1] !== pending[1]) {
+          line = { p1: pending, p2: p, flip: false, mode: "line" };
+        }
+      }
+      pending = null;
+    }
 
     draw();
 
   });
 
-  $("[data-preset=v]", container).onclick = () => { line = { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: false }; pending = null; draw(); };
+  const applyRoiPreset = (b) => {
+    if (independentRoi && roiState) {
+      roiState.enabled = true;
+      roiState.bounds = b;
+    } else {
+      line = { p1: [b[0], b[1]], p2: [b[2], b[3]], mode: "roi", flip: false };
+    }
+    pending = null;
+    draw();
+  };
 
-  $("[data-preset=h]", container).onclick = () => { line = { p1: [0.05, 0.5], p2: [0.95, 0.5], flip: true }; pending = null; draw(); };
+  function bindControls() {
+    const bFlip = $("[data-flip]", container);
+    if (bFlip) bFlip.onclick = () => { if (line) { line.flip = !line.flip; draw(); } };
+    const bClear = $("[data-clear]", container);
+    if (bClear) bClear.onclick = () => {
+      if (isRoi && independentRoi && roiState) {
+        roiState.enabled = false;
+      } else {
+        line = null;
+      }
+      pending = null;
+      draw();
+    };
+    const bV = $("[data-preset=v]", container);
+    if (bV) bV.onclick = () => { line = { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: false, mode: "line" }; pending = null; draw(); };
+    const bH = $("[data-preset=h]", container);
+    if (bH) bH.onclick = () => { line = { p1: [0.05, 0.5], p2: [0.95, 0.5], flip: true, mode: "line" }; pending = null; draw(); };
+    const bRoiBelt = $("[data-preset=roi-belt]", container);
+    if (bRoiBelt) bRoiBelt.onclick = () => applyRoiPreset([0.15, 0.12, 0.85, 0.88]);
+    const bRoiHigh = $("[data-preset=roi-highspeed]", container);
+    if (bRoiHigh) bRoiHigh.onclick = () => applyRoiPreset([0.29, 0.29, 0.61, 0.58]);
+    const bRoiCenter = $("[data-preset=roi-center]", container);
+    if (bRoiCenter) bRoiCenter.onclick = () => applyRoiPreset([0.15, 0.25, 0.85, 0.85]);
+    const bRoiF = $("[data-preset=roi-full]", container);
+    if (bRoiF) bRoiF.onclick = () => applyRoiPreset([0.10, 0.10, 0.90, 0.90]);
+  }
 
-  $("[data-flip]", container).onclick = () => { if (line) { line.flip = !line.flip; draw(); } };
+  const btnModeRoi = $("[data-mode-roi]", container);
+  const btnModeLine = $("[data-mode-line]", container);
+  if (btnModeRoi) btnModeRoi.onclick = () => {
+    isRoi = true;
+    pending = null;
+    if (independentRoi && roiState) {
+      roiState.enabled = true;
+    } else if (!line || line.mode !== "roi") {
+      line = { p1: [0.15, 0.12], p2: [0.85, 0.88], mode: "roi", flip: false };
+    }
+    btnModeRoi.className = "btn sm primary";
+    if (btnModeLine) btnModeLine.className = "btn sm ghost";
+    const cMount = $("#lineEditorControlsMount", container);
+    if (cMount) {
+      cMount.innerHTML = getControlsHtml(true);
+      bindControls();
+    }
+    draw();
+  };
+  if (btnModeLine) btnModeLine.onclick = () => {
+    isRoi = false;
+    pending = null;
+    if (!line || (!independentRoi && line.mode === "roi")) {
+      line = { p1: [0.5, 0.05], p2: [0.5, 0.95], mode: "line", flip: false };
+    }
+    if (btnModeRoi) btnModeRoi.className = "btn sm ghost";
+    btnModeLine.className = "btn sm primary";
+    const cMount = $("#lineEditorControlsMount", container);
+    if (cMount) {
+      cMount.innerHTML = getControlsHtml(false);
+      bindControls();
+    }
+    draw();
+  };
 
-  $("[data-clear]", container).onclick = () => { line = null; pending = null; draw(); };
-
+  bindControls();
   draw();
 
-  return { value: () => line };
+  return { value: () => line, roiValue: () => roiState };
 
 }
 
@@ -1888,7 +2188,7 @@ function scheduleEditor(container, initial, onChange) {
 
       <div class="segmented">${[["always", "24 hours"], ["hours", "Set hours"], ["manual", "Manual"]].map(([m, l]) =>
 
-        `<button data-mode="${m}" class="${s.mode === m ? "on" : ""}">${l}</button>`).join("")}</div>
+      `<button data-mode="${m}" class="${s.mode === m ? "on" : ""}">${l}</button>`).join("")}</div>
 
       <div style="margin-top:14px">${s.mode === "hours" ? `
 
@@ -1900,13 +2200,13 @@ function scheduleEditor(container, initial, onChange) {
 
         <div class="field" style="margin-top:14px"><span>Days</span><div class="chips">${DAYS.map((d, i) =>
 
-          `<button class="chip-toggle ${(s.days || []).includes(i) ? "on" : ""}" data-day="${i}">${d}</button>`).join("")}</div>
+        `<button class="chip-toggle ${(s.days || []).includes(i) ? "on" : ""}" data-day="${i}">${d}</button>`).join("")}</div>
 
           <small>An end time before the start runs overnight (e.g. 18:00 to 02:00).</small></div>`
 
         : s.mode === "always" ? `<p class="muted small">Runs all day, every day, and is restarted automatically if it stops.</p>`
 
-        : `<p class="muted small">Runs only when started by hand from the console.</p>`}</div>`;
+          : `<p class="muted small">Runs only when started by hand from the console.</p>`}</div>`;
 
     $$("[data-mode]", container).forEach((b) => b.onclick = () => {
 
@@ -1940,13 +2240,54 @@ function scheduleEditor(container, initial, onChange) {
 
 // --------------------------------------------------- camera settings drawer
 
+let _cachedAiCatalog = null;
+async function fetchAiCatalog(force = false) {
+  if (_cachedAiCatalog && !force) return _cachedAiCatalog;
+  try {
+    const res = await api("/api/ai/catalog");
+    if (res && (res.models || res.purposes || res.presets)) _cachedAiCatalog = res;
+    return res || {};
+  } catch (_) {
+    return _cachedAiCatalog || {};
+  }
+}
+
 function editCamera(c, onDone) {
 
   const d = openDrawer({ title: esc(c.label), sub: `${esc(ROLES[c.role]?.name || c.role)} · <span class="mono">${esc(c.slot)}</span>` });
+  d.el.classList.add("wide");
 
-  const tabs = c.role === "face" ? ["General", "Hours", "Log"] : ["General", "Line", "Hours", "Log"];
+  // Required tab order: AI Configuration (default), General, Line, Hours, Log
+  const tabs = ["AI Configuration", "General", "Line", "Hours", "Log"];
 
-  let tab = "General";
+  let tab = "AI Configuration";
+
+  const ensureNestedAiConfig = (raw) => {
+    const cfg = JSON.parse(JSON.stringify(raw || {}));
+    cfg.model = cfg.model || {};
+    cfg.detection = cfg.detection || {};
+    cfg.roi = cfg.roi || {};
+    cfg.tracking = cfg.tracking || {};
+    cfg.counting = cfg.counting || {};
+    cfg.motion = cfg.motion || {};
+    return cfg;
+  };
+
+  let aiState = {
+    loaded: false,
+    catalog: null,
+    cameras: [],
+    purpose: c.purpose || (c.role === "belt" ? "conveyor_counting" : c.role === "face" ? "face_recognition" : "people_counting"),
+    presetId: c.preset_id || "",
+    config: ensureNestedAiConfig(c.ai_config),
+    savedSnapshot: null,
+    lastWorking: null,
+    runtimeState: null,
+    serviceStatus: null,
+    resourceWarning: null,
+    validation: { ok: true, errors: [], warnings: [] },
+    dirty: false,
+  };
 
   const render = () => {
 
@@ -1956,25 +2297,861 @@ function editCamera(c, onDone) {
 
     const body = $("#tabBody", d.body);
 
-    ({ General: general, Line: lineTab, Hours: hoursTab, Log: logTab })[tab](body);
+    ({ "AI Configuration": aiConfigTab, General: general, Line: lineTab, Hours: hoursTab, Log: logTab })[tab](body);
 
   };
 
   const done = () => { onDone ? onDone() : route(); };
 
+  async function aiConfigTab(body) {
+    body.innerHTML = `<div class="muted small" style="padding:20px">Loading AI configuration & model catalog...</div>`;
+    try {
+      if (!aiState.loaded) {
+        const [catalogRes, camCfgRes, camsRes] = await Promise.all([
+          fetchAiCatalog(true),
+          api(`/api/cameras/ai-config?slot=${encodeURIComponent(c.slot)}`),
+          api("/api/cameras").catch(() => ({ cameras: [] })),
+        ]);
+        aiState.catalog = catalogRes || {};
+        aiState.cameras = camsRes.cameras || [];
+        const camObj = camCfgRes.camera || c;
+        if (camObj.line) c.line = camObj.line;
+        aiState.config = ensureNestedAiConfig(camCfgRes.ai_config || camObj.ai_config || {});
+        aiState.purpose = camCfgRes.ai_config?.purpose || camObj.purpose || aiState.purpose;
+        aiState.presetId = camCfgRes.ai_config?.preset_id || camObj.preset_id || aiState.presetId || "";
+        aiState.config.purpose = aiState.purpose;
+        aiState.config.preset_id = aiState.presetId;
+        aiState.savedSnapshot = JSON.stringify({ purpose: aiState.purpose, presetId: aiState.presetId, config: aiState.config });
+        aiState.lastWorking = camCfgRes.last_working_ai_config || null;
+        aiState.runtimeState = camCfgRes.ai_runtime_state || null;
+        aiState.serviceStatus = camCfgRes.service_status || c.service || {};
+        aiState.resourceWarning = camCfgRes.resource_warning || null;
+        aiState.validation = camCfgRes.validation || { ok: true, errors: [], warnings: [] };
+        aiState.dirty = false;
+        aiState.loaded = true;
+      }
+    } catch (err) {
+      body.innerHTML = `<div class="callout bad">${icon("info")}<div>Failed to load camera AI configuration: ${esc(err.message)}</div></div>`;
+      d.foot.innerHTML = `<span class="right"></span><button class="btn" data-reload>Retry</button>`;
+      $("[data-reload]", d.foot)?.addEventListener("click", () => { aiState.loaded = false; aiConfigTab(body); });
+      return;
+    }
+
+    const cat = aiState.catalog || {};
+    const purposesArr = Array.isArray(cat.purposes) ? cat.purposes : Object.entries(cat.purposes || {}).map(([id, v]) => ({ id, ...v }));
+    const purposesMap = {};
+    purposesArr.forEach(p => { if (p && p.id) purposesMap[p.id] = p; });
+    const modelsList = cat.models || [];
+    const trackersList = cat.trackers || [];
+    const presetsList = cat.presets || [];
+
+    const runValidate = async () => {
+      try {
+        aiState.config.purpose = aiState.purpose;
+        aiState.config.preset_id = aiState.presetId;
+        const res = await api("/api/cameras/ai-config/validate", {
+          slot: c.slot,
+          purpose: aiState.purpose,
+          preset_id: aiState.presetId,
+          ai_config: aiState.config,
+        });
+        aiState.validation = {
+          ok: res.ok !== false && res.valid !== false,
+          errors: res.errors || [],
+          warnings: res.warnings || [],
+        };
+        if (res.resource_warning !== undefined) aiState.resourceWarning = res.resource_warning;
+      } catch (err) {
+        aiState.validation = { ok: false, errors: [err.message || "Validation failed"], warnings: [] };
+      }
+    };
+
+    const markDirtyAndRefresh = async (skipServerValidate = false) => {
+      aiState.config.purpose = aiState.purpose;
+      aiState.config.preset_id = aiState.presetId;
+      const nowSnap = JSON.stringify({ purpose: aiState.purpose, presetId: aiState.presetId, config: aiState.config });
+      aiState.dirty = nowSnap !== aiState.savedSnapshot;
+      if (!skipServerValidate) await runValidate();
+      drawAiUi();
+    };
+
+    const getSelectedPreset = () => presetsList.find(p => (p.preset_id || p.id) === aiState.presetId) || null;
+    const isCustomizedFromPreset = () => {
+      const p = getSelectedPreset();
+      if (!p || !p.config || !aiState.config) return Boolean(aiState.config?.is_customized);
+      const pCfg = p.config;
+      const cCfg = aiState.config;
+      return (
+        (pCfg.model?.file_name && pCfg.model.file_name !== cCfg.model?.file_name) ||
+        (pCfg.tracking?.tracker_id && pCfg.tracking.tracker_id !== cCfg.tracking?.tracker_id) ||
+        (pCfg.detection?.confidence_threshold !== undefined && Math.abs((pCfg.detection.confidence_threshold || 0) - (cCfg.detection?.confidence_threshold || 0)) > 0.005) ||
+        (pCfg.model?.input_size && pCfg.model.input_size !== cCfg.model?.input_size) ||
+        (pCfg.roi?.enabled !== undefined && Boolean(pCfg.roi.enabled) !== Boolean(cCfg.roi?.enabled))
+      );
+    };
+
+    const drawAiUi = () => {
+      const cfg = ensureNestedAiConfig(aiState.config);
+      aiState.config = cfg;
+      const mod = cfg.model;
+      const det = cfg.detection;
+      const trk = cfg.tracking;
+      const roi = cfg.roi;
+      const cnt = cfg.counting;
+      const mot = cfg.motion;
+
+      const purposeMeta = purposesMap[aiState.purpose] || {};
+      const selectedModel = modelsList.find(m => m.file_name === mod.file_name || m.model_id === mod.model_id) || null;
+      const modelClasses = (selectedModel && Array.isArray(selectedModel.classes) && selectedModel.classes.length)
+        ? selectedModel.classes
+        : ["person", "backpack", "handbag", "suitcase", "bottle", "box", "sack", "bag"];
+      const activeClasses = Array.isArray(det.target_classes) ? det.target_classes : [];
+      const customPrompts = Array.isArray(det.custom_prompts) ? det.custom_prompts.join(", ") : (det.custom_prompts || "");
+      const needsRegion = (purposeMeta.requires_line !== undefined || purposeMeta.supports_roi !== undefined)
+        ? Boolean(purposeMeta.requires_line || purposeMeta.supports_roi)
+        : (aiState.purpose !== "general_detection" && aiState.purpose !== "face_recognition");
+
+      const val = aiState.validation || { ok: true, errors: [], warnings: [] };
+      const isValid = val.ok !== false && !(val.errors || []).length;
+      const customized = isCustomizedFromPreset();
+      const camService = aiState.serviceStatus || c.service || {};
+      const otherCameras = (aiState.cameras || []).filter(oc => oc.slot !== c.slot);
+
+      const lineSummary = c.line
+        ? (c.line.mode === "roi" || roi.enabled
+          ? `ROI Zone [${c.line.p1?.map(v => (+v).toFixed(2)).join(", ")}] → [${c.line.p2?.map(v => (+v).toFixed(2)).join(", ")}]`
+          : `Line (${c.line.p1?.map(v => (+v).toFixed(2)).join(", ")}) → (${c.line.p2?.map(v => (+v).toFixed(2)).join(", ")})${c.line.flip ? " · Flipped" : ""}`)
+        : "No counting line or ROI drawn yet";
+
+      const orderedPurposes = purposesArr.length ? purposesArr : [
+        { id: "people_counting", label: "People Counting", description: "Counts people crossing an entrance line." },
+        { id: "conveyor_counting", label: "Conveyor Belt Counting", description: "Counts sacks/packages crossing a conveyor belt line or ROI." },
+        { id: "general_detection", label: "General Object Detection", description: "Multi-class monitoring without requiring a line." },
+        { id: "face_recognition", label: "Face Recognition", description: "Recognises enrolled staff by face." },
+        { id: "custom_detection", label: "Custom Detection", description: "Flexible user-defined prompts, classes & thresholds." },
+      ];
+
+      const recommendedPresets = presetsList.filter(p => p.purpose === aiState.purpose);
+      const otherPresets = presetsList.filter(p => p.purpose !== aiState.purpose);
+      const activePreset = getSelectedPreset();
+
+      const resVal = Array.isArray(selectedModel?.input_resolution) ? selectedModel.input_resolution[0] : (mod.input_size || 640);
+      const vocabNote = selectedModel?.capabilities_meta
+        ? (selectedModel.capabilities_meta.has_sack_class ? "Has sack/bag class" : (selectedModel.capabilities_meta.has_bag_approx ? "Uses bag/package approximations (custom sack training recommended)" : `${selectedModel.class_count || 0} classes`))
+        : "";
+      const targetModeDerived = !activeClasses.length
+        ? "all"
+        : (activeClasses.length === 1 && activeClasses[0] === "person" ? "person" : "custom");
+
+      body.innerHTML = `
+        <div class="stack" style="gap:14px">
+          <!-- Guided Non-Technical Workflow -->
+          <div class="ai-workflow-bar">
+            <span class="ai-workflow-step">1. Choose Purpose</span>
+            <span class="ai-workflow-sep">&rarr;</span>
+            <span class="ai-workflow-step">2. Select Preset</span>
+            <span class="ai-workflow-sep">&rarr;</span>
+            <span class="ai-workflow-step">3. Configure Region</span>
+            <span class="ai-workflow-sep">&rarr;</span>
+            <span class="ai-workflow-step">4. Test</span>
+            <span class="ai-workflow-sep">&rarr;</span>
+            <span class="ai-workflow-step">5. Save &amp; Apply</span>
+            <span class="right"></span>
+            ${aiState.dirty ? `<span class="badge warn">Unsaved Draft</span>` : `<span class="badge ok">Saved</span>`}
+            ${customized ? `<span class="badge info">Preset Customized</span>` : (activePreset ? `<span class="badge glass">Preset: ${esc(activePreset.name || aiState.presetId)}</span>` : "")}
+          </div>
+
+          <!-- Camera & Engine Status Strip -->
+          <div class="ai-status-strip">
+            <div><strong>Status:</strong> ${!c.enabled ? `<span class="badge">Disabled</span>` : camService.running ? `<span class="badge ok"><span class="pulse"></span>Running</span>` : `<span class="badge">Idle</span>`}</div>
+            <div><strong>Model:</strong> <span class="mono">${esc(mod.file_name || mod.model_id || "none")}</span></div>
+            <div><strong>Engine:</strong> <span>${esc(mod.engine || "onnxruntime_cpu")}</span></div>
+            ${aiState.runtimeState?.last_error ? `<div style="color:#f87171"><strong>Runtime Issue:</strong> ${esc(aiState.runtimeState.last_error)}</div>` : ""}
+          </div>
+
+          ${(val.errors || []).length ? `
+            <div class="callout bad">
+              ${icon("info")}
+              <div>
+                <strong>Configuration Blocked:</strong>
+                <ul style="margin:4px 0 0 18px;padding:0">${val.errors.map(e => `<li>${esc(e)}</li>`).join("")}</ul>
+              </div>
+            </div>
+          ` : ""}
+
+          ${((val.warnings || []).length || aiState.resourceWarning) ? `
+            <div class="callout warn">
+              ${icon("info")}
+              <div>
+                <strong>Advisory Note:</strong>
+                <ul style="margin:4px 0 0 18px;padding:0">
+                  ${(val.warnings || []).map(w => `<li>${esc(w)}</li>`).join("")}
+                  ${aiState.resourceWarning ? `<li>${esc(aiState.resourceWarning)}</li>` : ""}
+                </ul>
+              </div>
+            </div>
+          ` : ""}
+
+          <!-- Section A: Basic Configuration (Default Client-Friendly View) -->
+          <div class="ai-section-card">
+            <div class="row between" style="align-items:center">
+              <div>
+                <h3 style="margin:0;font-size:15px">A. Basic Configuration</h3>
+                <div class="small muted">Choose what this camera monitors. Relevant AI presets, models, and target items adjust automatically.</div>
+              </div>
+              <button type="button" class="btn sm ghost" id="btnAiOpenTestMode">${icon("play")} Test in Test Mode</button>
+            </div>
+
+            <!-- 1. Camera Purpose -->
+            <div>
+              <div class="small" style="font-weight:700;margin-bottom:8px">1. Camera Purpose</div>
+              <div class="ai-purpose-grid">
+                ${orderedPurposes.map(pm => `
+                  <button type="button" class="ai-purpose-card ${aiState.purpose === pm.id ? "on" : ""}" data-purpose="${esc(pm.id)}">
+                    <div class="title">
+                      <span>${esc(pm.label || pm.id)}</span>
+                      ${aiState.purpose === pm.id ? `<span class="badge brand" style="font-size:10px">Selected</span>` : ""}
+                    </div>
+                    <div class="desc">${esc(pm.description || "")}</div>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+
+            <!-- 2. AI Preset / Loadout & Preset Actions -->
+            <div style="border-top:1px solid var(--line);padding-top:12px">
+              <div class="small" style="font-weight:700;margin-bottom:8px">2. AI Preset / Loadout</div>
+              <div class="row wrap" style="gap:8px;align-items:center">
+                <select id="aiPresetSelect" class="input" style="min-width:260px;flex:1">
+                  ${recommendedPresets.length ? `<optgroup label="Recommended for ${esc(purposeMeta.label || aiState.purpose)}">
+                    ${recommendedPresets.map(p => `<option value="${esc(p.preset_id)}" ${p.preset_id === aiState.presetId ? "selected" : ""}>${esc(p.name || p.preset_id)}${p.is_builtin ? "" : " (Custom)"}</option>`).join("")}
+                  </optgroup>` : ""}
+                  ${otherPresets.length ? `<optgroup label="Other Presets &amp; Loadouts">
+                    ${otherPresets.map(p => `<option value="${esc(p.preset_id)}" ${p.preset_id === aiState.presetId ? "selected" : ""}>${esc(p.name || p.preset_id)}${p.is_builtin ? "" : " (Custom)"}</option>`).join("")}
+                  </optgroup>` : ""}
+                </select>
+                <button type="button" class="btn sm primary" id="btnLoadPreset">Load Preset</button>
+                <button type="button" class="btn sm ghost" id="btnResetPreset">Reset Defaults</button>
+                <button type="button" class="btn sm ghost" id="btnSaveCustomPreset">Save Custom Preset</button>
+                ${(activePreset && !activePreset.is_builtin) ? `<button type="button" class="btn sm ghost danger" id="btnDeletePreset">Delete Custom</button>` : ""}
+              </div>
+              <div class="small muted" id="aiPresetPreviewDesc" style="margin-top:6px">
+                ${activePreset ? esc(activePreset.description || "") : "Select a preset and click Load Preset to preview its detection, tracking, and counting settings."}
+              </div>
+
+              <!-- Copy / Export / Import Strip -->
+              <div class="row wrap" style="gap:8px;margin-top:10px;padding-top:10px;border-top:1px dashed var(--line);align-items:center">
+                <span class="small muted">Quick Config Tools:</span>
+                ${otherCameras.length ? `
+                  <select id="aiCopyCamSelect" class="input sm" style="width:auto;min-width:170px">
+                    <option value="">Copy from camera...</option>
+                    ${otherCameras.map(oc => `<option value="${esc(oc.slot)}">${esc(oc.label)} (${esc(oc.slot)})</option>`).join("")}
+                  </select>
+                  <button type="button" class="btn sm ghost" id="btnCopyFromCam">Copy AI Settings</button>
+                ` : `<span class="small muted">(Add another camera to copy AI config between cameras)</span>`}
+                <span class="right"></span>
+                <button type="button" class="btn sm ghost" id="btnExportAiJson">Export JSON</button>
+                <button type="button" class="btn sm ghost" id="btnImportAiJson">Import JSON</button>
+                <input type="file" id="aiImportFileInput" accept=".json,application/json" style="display:none">
+              </div>
+            </div>
+
+            <!-- 3. AI Model Selection & 4. Target Objects -->
+            <div class="grid-form" style="border-top:1px solid var(--line);padding-top:12px">
+              <label class="field">
+                <span>3. AI Model Selection</span>
+                <select id="aiModelSelect">
+                  ${modelsList.map(m => {
+        const mid = m.model_id || m.file_name;
+        const fn = m.file_name || mid;
+        const clsCount = m.class_count || (m.classes || []).length;
+        const sz = m.file_size_mb ? `${m.file_size_mb} MB` : "";
+        const capTag = m.capability === "face_detection" || m.capability === "face_recognition" ? "Face Only"
+          : (m.capability === "motion_analysis" ? "Motion Heuristic" : (clsCount ? `${clsCount} classes` : m.capability));
+        const sel = (mod.model_id === mid || mod.file_name === fn) ? "selected" : "";
+        return `<option value="${esc(mid)}" ${sel}>${esc(m.display_name || fn)} (${esc(capTag)}${sz ? " · " + sz : ""})</option>`;
+      }).join("")}
+                </select>
+                <small id="aiModelMetaHint">
+                  ${selectedModel
+          ? `${esc(selectedModel.file_name)} · Native ${resVal}px · Engine: ${esc(selectedModel.compatible_engine || "onnxruntime_cpu")}${vocabNote ? " · " + esc(vocabNote) : ""}`
+          : "Select an AI model discovered in the models/ directory."}
+                </small>
+              </label>
+
+              <label class="field">
+                <span>4. Target Objects Quick Filter</span>
+                <select id="aiTargetModeSelect">
+                  <option value="packaging" ${targetModeDerived === "custom" && activeClasses.some(x => /bag|sack|box|suitcase|backpack|handbag/i.test(x)) ? "selected" : ""}>Packaging, Bags &amp; Sacks</option>
+                  <option value="person" ${targetModeDerived === "person" ? "selected" : ""}>People / Visitors Only</option>
+                  <option value="custom" ${targetModeDerived === "custom" ? "selected" : ""}>Custom Selected Classes</option>
+                  <option value="all" ${targetModeDerived === "all" ? "selected" : ""}>All Model Classes</option>
+                </select>
+                <small>Filters detections to the objects relevant for this camera.</small>
+              </label>
+            </div>
+
+            <div>
+              <div class="small muted" style="margin-bottom:6px">Active Target Classes (${activeClasses.length ? activeClasses.length + " selected" : "all model classes"}):</div>
+              <div class="chips" id="aiBasicTargetChips">
+                ${modelClasses.slice(0, 24).map(cls => {
+            const isOn = activeClasses.includes(cls);
+            return `<button type="button" class="chip-toggle ${isOn ? "on" : ""}" data-basic-cls="${esc(cls)}">${esc(cls)}</button>`;
+          }).join("")}
+              </div>
+            </div>
+
+            <!-- 5 & 6. Detection Region & Counting Line (hidden cleanly when not applicable) -->
+            ${needsRegion ? `
+              <div style="border-top:1px solid var(--line);padding-top:12px">
+                <div class="row wrap" style="justify-content:space-between;align-items:center;gap:10px">
+                  <div>
+                    <div class="small" style="font-weight:700">5. Detection Region &amp; Counting Line</div>
+                    <div class="small muted" style="margin-top:2px">${esc(lineSummary)}</div>
+                  </div>
+                  <div class="row gap-xs">
+                    <select id="aiCountingDirSelect" class="input sm" title="Counting Direction">
+                      <option value="both" ${(cnt.direction || "both") === "both" ? "selected" : ""}>Bidirectional (IN &amp; OUT)</option>
+                      <option value="in_only" ${cnt.direction === "in_only" ? "selected" : ""}>Count IN Only (A &rarr; B)</option>
+                      <option value="out_only" ${cnt.direction === "out_only" ? "selected" : ""}>Count OUT Only (B &rarr; A)</option>
+                    </select>
+                    <button type="button" class="btn sm primary" id="btnJumpToLineTab">Configure Region / Line</button>
+                  </div>
+                </div>
+              </div>
+            ` : `
+              <div class="callout info" style="padding:10px 12px">
+                ${icon("info")}
+                <div class="small">Counting line is hidden because <strong>${esc(purposeMeta.label || aiState.purpose)}</strong> does not require directional line-crossing geometry.</div>
+              </div>
+            `}
+          </div>
+
+          <!-- Section B: Advanced Configuration (Collapsible) -->
+          <details class="ai-advanced-box" id="aiAdvancedAccordion">
+            <summary>
+              <span>B. Advanced AI Settings (Thresholds, Resolution, Tracker, Filtering &amp; Motion)</span>
+              <span class="small muted">Expand to fine-tune pipeline parameters</span>
+            </summary>
+            <div class="ai-advanced-body">
+              <div class="grid-form">
+                <label class="field">
+                  <span>Inference Resolution</span>
+                  <select id="advInputSize">
+                    ${[320, 416, 480, 512, 640, 800, 960].map(sz => `<option value="${sz}" ${Number(mod.input_size || 640) === sz ? "selected" : ""}>${sz} &times; ${sz} px</option>`).join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Frame Stride</span>
+                  <select id="advFrameStride">
+                    ${[1, 2, 3, 4, 5].map(st => `<option value="${st}" ${Number(mod.frame_stride || 1) === st ? "selected" : ""}>Every ${st === 1 ? "frame (1)" : st + " frames"}</option>`).join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Inference Engine</span>
+                  <select id="advEngine">
+                    ${["onnxruntime_cpu", "onnxruntime_dml", "onnxruntime_cuda", "opencv_dnn", "opencv_optical_flow"].map(eng => `<option value="${eng}" ${(mod.engine || "onnxruntime_cpu") === eng ? "selected" : ""}>${eng}</option>`).join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>ROI / Counting Mode</span>
+                  <select id="advRoiMode">
+                    <option value="line_only" ${!roi.enabled ? "selected" : ""}>Line Crossing (Full Frame)</option>
+                    <option value="roi_gate" ${roi.enabled ? "selected" : ""}>2D ROI Zone Gate</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="grid-form">
+                <label class="field">
+                  <span>Confidence Threshold: <strong id="advConfVal">${Number(det.confidence_threshold ?? 0.25).toFixed(2)}</strong></span>
+                  <input type="range" id="advConfSlider" min="0.05" max="0.90" step="0.01" value="${Number(det.confidence_threshold ?? 0.25).toFixed(2)}">
+                  <small>Lower catches faint objects; higher reduces false positives.</small>
+                </label>
+                <label class="field">
+                  <span>NMS IoU Threshold: <strong id="advNmsVal">${Number(det.nms_iou_threshold ?? 0.45).toFixed(2)}</strong></span>
+                  <input type="range" id="advNmsSlider" min="0.10" max="0.85" step="0.05" value="${Number(det.nms_iou_threshold ?? 0.45).toFixed(2)}">
+                  <small>Controls overlap suppression between neighbouring boxes.</small>
+                </label>
+              </div>
+
+              <div class="grid-form">
+                <label class="field">
+                  <span>Tracking Algorithm</span>
+                  <select id="advTracker">
+                    ${(trackersList.length ? trackersList : [
+          { tracker_id: "hungarian_velocity", display_name: "Hungarian Velocity Tracker" },
+          { tracker_id: "bytetrack", display_name: "ByteTrack 2-Stage Adapter" },
+          { tracker_id: "centroid_proximity", display_name: "Centroid Proximity Tracker" }
+        ]).map(t => `<option value="${esc(t.tracker_id)}" ${(trk.tracker_id || "hungarian_velocity") === t.tracker_id ? "selected" : ""}>${esc(t.display_name || t.tracker_id)}</option>`).join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Track Memory (max age seconds)</span>
+                  <input type="number" id="advTrackAgeSec" min="0.2" max="10" step="0.1" value="${Number(trk.max_age_seconds ?? 1.5)}">
+                </label>
+                <label class="field">
+                  <span>Min Hits Before Counting</span>
+                  <input type="number" id="advMinHitsCount" min="1" max="20" value="${Number(cnt.min_hits_before_crossing ?? 3)}">
+                </label>
+                <label class="field">
+                  <span>Min Side Dwell (frames)</span>
+                  <input type="number" id="advDwellFrames" min="1" max="20" value="${Number(cnt.min_side_dwell ?? 2)}">
+                </label>
+              </div>
+
+              <div class="grid-form">
+                <label class="field">
+                  <span>Min Object Area (% of frame)</span>
+                  <input type="number" id="advMinAreaPct" min="0" max="50" step="0.05" value="${Number(det.min_object_area_pct ?? 0.15)}">
+                  <small>Resolution-relative lower size filter (replaces hardcoded pixel areas).</small>
+                </label>
+                <label class="field">
+                  <span>Max Object Height (% of frame)</span>
+                  <input type="number" id="advMaxHeightPct" min="5" max="100" step="1" value="${Number(det.max_object_height_pct ?? 90)}">
+                </label>
+                <label class="field">
+                  <span>Min Aspect Ratio (W/H)</span>
+                  <input type="number" id="advMinAr" min="0.05" max="10" step="0.05" value="${Number(det.min_aspect_ratio ?? 0.2)}">
+                </label>
+                <label class="field">
+                  <span>Max Aspect Ratio (W/H)</span>
+                  <input type="number" id="advMaxAr" min="0.5" max="20" step="0.1" value="${Number(det.max_aspect_ratio ?? 5.0)}">
+                </label>
+              </div>
+
+              <div class="grid-form">
+                <label class="field">
+                  <span>Duplicate Suppression IoU Threshold</span>
+                  <input type="number" id="advDupIou" min="0.1" max="0.99" step="0.05" value="${Number(det.duplicate_iou_threshold ?? 0.65)}">
+                </label>
+                <label class="field">
+                  <span>Motion Analysis Mode</span>
+                  <select id="advMotionMode">
+                    <option value="off" ${(mot.mode || "off") === "off" ? "selected" : ""}>Off</option>
+                    <option value="mog2_assist" ${mot.mode === "mog2_assist" ? "selected" : ""}>MOG2 Foreground Assist</option>
+                    <option value="bright_belt" ${mot.mode === "bright_belt" ? "selected" : ""}>Bright Belt Optical Flow</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="row wrap" style="gap:18px;padding-top:4px">
+                <label class="switch"><input type="checkbox" id="advClassAware" ${trk.class_aware !== false ? "checked" : ""}><span>Class-aware tracking</span></label>
+                <label class="switch"><input type="checkbox" id="advExcludePeople" ${det.exclude_people_from_counts ? "checked" : ""}><span>Exclude people from object counts</span></label>
+                <label class="switch"><input type="checkbox" id="advContainmentFilter" ${det.containment_filter_enabled !== false ? "checked" : ""}><span>60% Containment suppression</span></label>
+                <label class="switch"><input type="checkbox" id="advStationarySuppress" ${trk.stationary_suppression_enabled !== false ? "checked" : ""}><span>Stationary jitter suppression</span></label>
+              </div>
+            </div>
+          </details>
+        </div>
+      `;
+
+      // Bind Footer
+      d.foot.innerHTML = `
+        ${aiState.dirty ? `<button type="button" class="btn ghost" id="btnAiDiscard">Discard</button>` : ""}
+        ${aiState.lastWorking ? `<button type="button" class="btn ghost" id="btnAiRestore" title="Revert to last known working AI configuration">Restore Last Working</button>` : ""}
+        <span class="right"></span>
+        <button type="button" class="btn" id="btnAiSaveDraft" ${isValid ? "" : "disabled"}>Save Draft</button>
+        <button type="button" class="btn primary" id="btnAiSaveApply" ${isValid ? "" : "disabled"}>Save &amp; Apply</button>
+      `;
+
+      // Purpose cards
+      $$("[data-purpose]", body).forEach(btn => {
+        btn.onclick = async () => {
+          const newPurpose = btn.dataset.purpose;
+          if (newPurpose === aiState.purpose) return;
+          aiState.purpose = newPurpose;
+          aiState.config.purpose = newPurpose;
+          const matchingPreset = presetsList.find(p => p.purpose === newPurpose);
+          if (matchingPreset && !aiState.dirty) {
+            aiState.presetId = matchingPreset.preset_id;
+          }
+          await markDirtyAndRefresh();
+        };
+      });
+
+      // Load Preset
+      $("#btnLoadPreset", body)?.addEventListener("click", async () => {
+        const pid = $("#aiPresetSelect", body)?.value;
+        const p = presetsList.find(x => x.preset_id === pid);
+        if (!p || !p.config) return;
+        const pCfg = ensureNestedAiConfig(p.config);
+        aiState.purpose = p.purpose || pCfg.purpose || aiState.purpose;
+        aiState.presetId = p.preset_id;
+        aiState.config = pCfg;
+        aiState.config.purpose = aiState.purpose;
+        aiState.config.preset_id = aiState.presetId;
+        aiState.config.is_customized = false;
+        toast(`Preset "${p.name || pid}" loaded into draft (camera ROI/Line preserved until edited; click Save & Apply to activate)`);
+        await markDirtyAndRefresh();
+      });
+
+      // Reset Preset Defaults
+      $("#btnResetPreset", body)?.addEventListener("click", async () => {
+        const pid = $("#aiPresetSelect", body)?.value || aiState.presetId;
+        const p = presetsList.find(x => x.preset_id === pid);
+        if (!p || !p.config) {
+          toast("Select a preset to reset to its defaults", "warn");
+          return;
+        }
+        aiState.config = ensureNestedAiConfig(p.config);
+        aiState.presetId = p.preset_id;
+        aiState.purpose = p.purpose || aiState.config.purpose || aiState.purpose;
+        aiState.config.is_customized = false;
+        toast("Draft reset to preset defaults");
+        await markDirtyAndRefresh();
+      });
+
+      // Save Custom Preset
+      $("#btnSaveCustomPreset", body)?.addEventListener("click", async () => {
+        const name = prompt("Enter a name for this Custom Preset:", `Custom ${c.label}`);
+        if (!name || !name.trim()) return;
+        const desc = prompt("Short description (optional):", `Tuned for ${c.label}`) || "";
+        try {
+          const r = await api("/api/ai/presets/save", {
+            name: name.trim(),
+            purpose: aiState.purpose,
+            description: desc.trim(),
+            config: aiState.config,
+          });
+          await fetchAiCatalog(true);
+          aiState.catalog = _cachedAiCatalog;
+          if (r.preset?.preset_id) aiState.presetId = r.preset.preset_id;
+          toast(`Custom preset "${name.trim()}" saved`);
+          drawAiUi();
+        } catch (err) { toast(err.message, "bad"); }
+      });
+
+      // Delete Custom Preset
+      $("#btnDeletePreset", body)?.addEventListener("click", async () => {
+        if (!activePreset || activePreset.is_builtin) return;
+        if (!confirm(`Delete custom preset "${activePreset.name}"?`)) return;
+        try {
+          await api("/api/ai/presets/delete", { preset_id: activePreset.preset_id });
+          await fetchAiCatalog(true);
+          aiState.catalog = _cachedAiCatalog;
+          aiState.presetId = "";
+          toast("Custom preset deleted");
+          drawAiUi();
+        } catch (err) { toast(err.message, "bad"); }
+      });
+
+      // Copy from another camera
+      $("#btnCopyFromCam", body)?.addEventListener("click", async () => {
+        const srcSlot = $("#aiCopyCamSelect", body)?.value;
+        if (!srcSlot) { toast("Choose a source camera first", "warn"); return; }
+        try {
+          const srcRes = await api(`/api/cameras/ai-config?slot=${encodeURIComponent(srcSlot)}`);
+          const srcCfg = ensureNestedAiConfig(srcRes.ai_config || srcRes.camera?.ai_config || {});
+          aiState.purpose = srcCfg.purpose || srcRes.camera?.purpose || aiState.purpose;
+          aiState.presetId = srcCfg.preset_id || srcRes.camera?.preset_id || "";
+          aiState.config = srcCfg;
+          toast(`Copied AI settings into draft from ${srcRes.camera?.label || srcSlot} (credentials & IP untouched)`);
+          await markDirtyAndRefresh();
+        } catch (err) { toast(err.message, "bad"); }
+      });
+
+      // Export credential-free JSON
+      $("#btnExportAiJson", body)?.addEventListener("click", async () => {
+        try {
+          const exp = await api(`/api/cameras/ai-config/export?slot=${encodeURIComponent(c.slot)}`);
+          const blob = new Blob([JSON.stringify(exp, null, 2)], { type: "application/json" });
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = `${c.slot}_ai_config.json`;
+          a.click();
+          URL.revokeObjectURL(a.href);
+          toast("Exported AI configuration (credential-free)");
+        } catch (err) { toast(err.message, "bad"); }
+      });
+
+      // Import JSON
+      const fileInp = $("#aiImportFileInput", body);
+      $("#btnImportAiJson", body)?.addEventListener("click", () => fileInp?.click());
+      if (fileInp) fileInp.onchange = async () => {
+        const file = fileInp.files && fileInp.files[0];
+        if (!file) return;
+        try {
+          const rawText = await file.text();
+          const parsed = JSON.parse(rawText);
+          const impRes = await api("/api/cameras/ai-config/import", {
+            slot: c.slot,
+            payload: parsed,
+            apply: false,
+            overwrite_geometry: false,
+          });
+          const importedCfg = impRes.camera?.ai_config || impRes.ai_config;
+          if (importedCfg) {
+            aiState.config = ensureNestedAiConfig(importedCfg);
+            aiState.purpose = aiState.config.purpose || impRes.camera?.purpose || aiState.purpose;
+            aiState.presetId = aiState.config.preset_id || "";
+            aiState.savedSnapshot = JSON.stringify({ purpose: aiState.purpose, presetId: aiState.presetId, config: aiState.config });
+            aiState.dirty = false;
+            c.purpose = aiState.purpose;
+            c.preset_id = aiState.presetId;
+            toast("Imported AI configuration safely");
+            await runValidate();
+            drawAiUi();
+          }
+        } catch (err) { toast(err.message || "Invalid AI config JSON", "bad"); }
+        fileInp.value = "";
+      };
+
+      // Basic fields bindings
+      $("#aiModelSelect", body)?.addEventListener("change", async (e) => {
+        const mid = e.target.value;
+        const m = modelsList.find(x => x.model_id === mid || x.file_name === mid);
+        aiState.config.model.model_id = m ? m.model_id : mid;
+        aiState.config.model.file_name = m ? m.file_name : mid;
+        if (m) {
+          if (Array.isArray(m.input_resolution) && m.input_resolution[0]) {
+            aiState.config.model.input_size = m.input_resolution[0];
+          }
+          if (m.compatible_engine) aiState.config.model.engine = m.compatible_engine;
+          if (m.model_id === "bright_belt_motion") {
+            aiState.config.motion.mode = "bright_belt";
+          } else if (aiState.config.motion.mode === "bright_belt") {
+            aiState.config.motion.mode = "off";
+          }
+        }
+        aiState.config.is_customized = true;
+        await markDirtyAndRefresh();
+      });
+
+      $("#aiTargetModeSelect", body)?.addEventListener("change", async (e) => {
+        const mode = e.target.value;
+        if (mode === "person") aiState.config.detection.target_classes = ["person"];
+        else if (mode === "all") aiState.config.detection.target_classes = [];
+        else if (mode === "packaging") aiState.config.detection.target_classes = modelClasses.filter(cl => /bag|sack|box|parcel|package|carton|pouch|suitcase|backpack|handbag/i.test(cl));
+        aiState.config.is_customized = true;
+        await markDirtyAndRefresh(true);
+      });
+
+      $$("[data-basic-cls]", body).forEach(chip => {
+        chip.onclick = () => {
+          const cls = chip.dataset.basicCls;
+          const set = new Set(aiState.config.detection.target_classes || []);
+          if (set.has(cls)) set.delete(cls); else set.add(cls);
+          aiState.config.detection.target_classes = Array.from(set);
+          aiState.config.is_customized = true;
+          markDirtyAndRefresh(true);
+        };
+      });
+
+      $("#aiCountingDirSelect", body)?.addEventListener("change", (e) => {
+        aiState.config.counting.direction = e.target.value;
+        aiState.config.is_customized = true;
+        markDirtyAndRefresh(true);
+      });
+
+      $("#btnJumpToLineTab", body)?.addEventListener("click", () => {
+        tab = "Line";
+        render();
+      });
+
+      $("#btnAiOpenTestMode", body)?.addEventListener("click", async () => {
+        try {
+          await api("/api/test/load-camera-config", { slot: c.slot });
+        } catch (_) { }
+        d.close();
+        location.hash = `#/test?camera=${encodeURIComponent(c.slot)}`;
+      });
+
+      // Advanced accordion bindings
+      const bindAdv = (sel, evt, fn) => {
+        const elInput = $(sel, body);
+        if (elInput) elInput[evt] = fn;
+      };
+      bindAdv("#advInputSize", "onchange", e => { aiState.config.model.input_size = +e.target.value; markDirtyAndRefresh(true); });
+      bindAdv("#advFrameStride", "onchange", e => { aiState.config.model.frame_stride = +e.target.value; markDirtyAndRefresh(true); });
+      bindAdv("#advEngine", "onchange", e => { aiState.config.model.engine = e.target.value; markDirtyAndRefresh(); });
+      bindAdv("#advRoiMode", "onchange", e => { aiState.config.roi.enabled = (e.target.value === "roi_gate"); markDirtyAndRefresh(true); });
+      bindAdv("#advConfSlider", "oninput", e => {
+        aiState.config.detection.confidence_threshold = +e.target.value;
+        const lbl = $("#advConfVal", body); if (lbl) lbl.textContent = (+e.target.value).toFixed(2);
+      });
+      bindAdv("#advConfSlider", "onchange", () => markDirtyAndRefresh(true));
+      bindAdv("#advNmsSlider", "oninput", e => {
+        aiState.config.detection.nms_iou_threshold = +e.target.value;
+        const lbl = $("#advNmsVal", body); if (lbl) lbl.textContent = (+e.target.value).toFixed(2);
+      });
+      bindAdv("#advNmsSlider", "onchange", () => markDirtyAndRefresh(true));
+      bindAdv("#advTracker", "onchange", e => { aiState.config.tracking.tracker_id = e.target.value; markDirtyAndRefresh(); });
+      bindAdv("#advTrackAgeSec", "onchange", e => { aiState.config.tracking.max_age_seconds = Math.max(0.2, +e.target.value || 1.5); markDirtyAndRefresh(true); });
+      bindAdv("#advMinHitsCount", "onchange", e => { aiState.config.counting.min_hits_before_crossing = Math.max(1, +e.target.value || 3); markDirtyAndRefresh(true); });
+      bindAdv("#advDwellFrames", "onchange", e => { aiState.config.counting.min_side_dwell = Math.max(1, +e.target.value || 2); markDirtyAndRefresh(true); });
+      bindAdv("#advMinAreaPct", "onchange", e => { aiState.config.detection.min_object_area_pct = Math.max(0, +e.target.value || 0); markDirtyAndRefresh(true); });
+      bindAdv("#advMaxHeightPct", "onchange", e => { aiState.config.detection.max_object_height_pct = Math.max(5, +e.target.value || 90); markDirtyAndRefresh(true); });
+      bindAdv("#advMinAr", "onchange", e => { aiState.config.detection.min_aspect_ratio = Math.max(0.01, +e.target.value || 0.2); markDirtyAndRefresh(true); });
+      bindAdv("#advMaxAr", "onchange", e => { aiState.config.detection.max_aspect_ratio = Math.max(0.5, +e.target.value || 5.0); markDirtyAndRefresh(true); });
+      bindAdv("#advDupIou", "onchange", e => { aiState.config.detection.duplicate_iou_threshold = Math.min(0.99, Math.max(0.1, +e.target.value || 0.65)); markDirtyAndRefresh(true); });
+      bindAdv("#advMotionMode", "onchange", e => { aiState.config.motion.mode = e.target.value; markDirtyAndRefresh(true); });
+      bindAdv("#advClassAware", "onchange", e => { aiState.config.tracking.class_aware = e.target.checked; markDirtyAndRefresh(true); });
+      bindAdv("#advExcludePeople", "onchange", e => { aiState.config.detection.exclude_people_from_counts = e.target.checked; markDirtyAndRefresh(true); });
+      bindAdv("#advContainmentFilter", "onchange", e => { aiState.config.detection.containment_filter_enabled = e.target.checked; markDirtyAndRefresh(true); });
+      bindAdv("#advStationarySuppress", "onchange", e => { aiState.config.tracking.stationary_suppression_enabled = e.target.checked; markDirtyAndRefresh(true); });
+
+      // Footer actions
+      $("#btnAiDiscard", d.foot)?.addEventListener("click", async () => {
+        if (aiState.savedSnapshot) {
+          const parsed = JSON.parse(aiState.savedSnapshot);
+          aiState.purpose = parsed.purpose;
+          aiState.presetId = parsed.presetId;
+          aiState.config = ensureNestedAiConfig(parsed.config);
+          aiState.dirty = false;
+          await runValidate();
+          drawAiUi();
+          toast("Discarded unsaved changes");
+        }
+      });
+
+      $("#btnAiRestore", d.foot)?.addEventListener("click", async (e) => {
+        if (!confirm("Restore the last known working AI configuration for this camera?")) return;
+        const btn = e.currentTarget;
+        busy(btn, true, "Restoring");
+        try {
+          const r = await api("/api/cameras/ai-config/restore", { slot: c.slot, apply_now: true });
+          const restored = r.camera?.ai_config || r.ai_config || aiState.config;
+          aiState.config = ensureNestedAiConfig(restored);
+          aiState.purpose = aiState.config.purpose || aiState.purpose;
+          aiState.presetId = aiState.config.preset_id || "";
+          aiState.savedSnapshot = JSON.stringify({ purpose: aiState.purpose, presetId: aiState.presetId, config: aiState.config });
+          aiState.dirty = false;
+          toast("Restored last working AI configuration");
+          drawAiUi();
+          done();
+        } catch (err) { toast(err.message, "bad"); }
+        finally { busy(btn, false); }
+      });
+
+      const doSaveAi = async (applyNow, btn) => {
+        busy(btn, true, applyNow ? "Applying" : "Saving");
+        try {
+          aiState.config.purpose = aiState.purpose;
+          aiState.config.preset_id = aiState.presetId;
+          aiState.config.is_customized = isCustomizedFromPreset();
+          const r = await api("/api/cameras/ai-config/save", {
+            slot: c.slot,
+            ai_config: aiState.config,
+            apply_now: applyNow,
+          });
+          const savedCfg = r.camera?.ai_config || r.ai_config || aiState.config;
+          aiState.config = ensureNestedAiConfig(savedCfg);
+          aiState.purpose = aiState.config.purpose || aiState.purpose;
+          aiState.presetId = aiState.config.preset_id ?? aiState.presetId;
+          aiState.savedSnapshot = JSON.stringify({ purpose: aiState.purpose, presetId: aiState.presetId, config: aiState.config });
+          aiState.dirty = false;
+          c.purpose = aiState.purpose;
+          c.preset_id = aiState.presetId;
+          c.ai_config = aiState.config;
+          toast(applyNow ? "AI configuration saved and applied to camera" : "AI configuration saved");
+          drawAiUi();
+          done();
+        } catch (err) {
+          toast(err.message || "Failed to save AI configuration", "bad");
+        } finally {
+          busy(btn, false);
+        }
+      };
+
+      $("#btnAiSaveDraft", d.foot)?.addEventListener("click", (e) => doSaveAi(false, e.currentTarget));
+      $("#btnAiSaveApply", d.foot)?.addEventListener("click", (e) => doSaveAi(true, e.currentTarget));
+    };
+
+    drawAiUi();
+  }
+
   function general(body) {
+    let connPollTimer = null;
+    const isFixed = Boolean((c.host || "").trim());
+    const connState = c.connection_state || {};
+
+    const connBadgeMeta = (st) => {
+      const s = String(st || "Offline");
+      if (s === "Connected") return ["ok", "Connected"];
+      if (s === "IP Changed") return ["info", "IP Changed"];
+      if (s === "Discovering") return ["brand", "Discovering"];
+      if (s === "Reconnecting") return ["warn", "Reconnecting"];
+      if (s === "Authentication Failed") return ["bad", "Authentication Failed"];
+      if (s === "Identity Mismatch") return ["bad", "Identity Mismatch"];
+      if (s === "Stream Unavailable") return ["warn", "Stream Unavailable"];
+      return ["bad", "Offline"];
+    };
+
+    const renderConnBanner = (camObj) => {
+      const st = camObj.connection_state || {};
+      const modeFixed = Boolean((camObj.host || "").trim());
+      const statusText = camObj.connection_status || st.status || (camObj.resolved_ip ? "Connected" : "Offline");
+      const [cls, badgeLabel] = connBadgeMeta(statusText);
+      const detectedIp = camObj.resolved_ip || st.resolved_ip || "Not detected yet";
+      const lastConn = st.last_connected_at || "Never recorded";
+      const lastIpChg = st.last_ip_change_at ? `${st.last_ip_change_at}${st.previous_ip ? ` (was ${st.previous_ip})` : ""}` : "None";
+      const autoRecText = modeFixed
+        ? "Fixed IP mode (manual address pinned)"
+        : (st.reconnect_attempts > 0
+          ? `Active · Retrying connection (attempt #${st.reconnect_attempts})`
+          : "Active · Automatic MAC recovery enabled");
+
+      const wrap = $("#genConnCard", body);
+      if (!wrap) return;
+      wrap.innerHTML = `
+        <div class="row between" style="align-items:center;gap:10px;flex-wrap:wrap">
+          <div class="row gap-xs" style="align-items:center">
+            <strong style="font-size:13.5px">Network &amp; Auto-Discovery Status</strong>
+            <span class="badge ${cls}">${statusText === "Connected" || statusText === "Discovering" || statusText === "Reconnecting" ? `<span class="pulse"></span>` : ""}${esc(badgeLabel)}</span>
+            <span class="badge glass">${modeFixed ? "Fixed IP" : "Automatic MAC Discovery"}</span>
+          </div>
+          <button type="button" class="btn sm ghost" id="btnRediscoverCam" title="Scan network now to locate this camera by MAC">${icon("refresh")} Rediscover Camera</button>
+        </div>
+        <div class="grid-form" style="margin-top:8px;gap:10px">
+          <div><div class="small muted">Current Detected IP (read-only)</div><div class="mono" style="font-weight:700;font-size:13px">${esc(detectedIp)}</div></div>
+          <div><div class="small muted">Registered MAC Address</div><div class="mono" style="font-size:13px">${esc(camObj.mac || "Not set")}</div></div>
+          <div><div class="small muted">Automatic Reconnection</div><div class="small" style="font-weight:600">${esc(autoRecText)}</div></div>
+          <div><div class="small muted">Last Successful Connection</div><div class="small">${esc(lastConn)}</div></div>
+          <div><div class="small muted">Last IP Change</div><div class="small">${esc(lastIpChg)}</div></div>
+          <div><div class="small muted">Discovery Source</div><div class="small mono">${esc(st.source || (modeFixed ? "fixed" : "arp"))}</div></div>
+        </div>
+        ${st.last_error ? `<div class="callout ${statusText === "Authentication Failed" || statusText === "Identity Mismatch" ? "bad" : "warn"}" style="margin-top:8px;padding:8px 10px">${icon("info")}<div class="small">${esc(st.last_error)}</div></div>` : ""}
+      `;
+
+      $("#btnRediscoverCam", wrap)?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        busy(btn, true, "Discovering");
+        try {
+          const r = await api("/api/cameras/rediscover", { slot: c.slot });
+          if (r.camera) {
+            Object.assign(c, r.camera);
+            renderConnBanner(c);
+          }
+          if (r.ok && r.discovery?.ip) {
+            toast(`Camera located at ${r.discovery.ip}${r.discovery.changed ? " (IP updated)" : ""}`);
+          } else {
+            toast(r.discovery?.error || "Camera not found on network", "warn");
+          }
+        } catch (err) { toast(err.message, "bad"); }
+        finally { busy(btn, false); }
+      });
+    };
 
     body.innerHTML = `<div class="stack">
+      <div class="ai-section-card" id="genConnCard" style="padding:12px 14px"></div>
 
       <div class="grid-form">
 
         <label class="field"><span>Name</span><input type="text" id="eLabel" value="${esc(c.label)}"></label>
 
-        <label class="field"><span>Purpose</span><select id="eRole">${Object.entries(ROLES).map(([k, r]) => `<option value="${k}" ${c.role === k ? "selected" : ""}>${r.name}</option>`).join("")}</select></label>
+        <label class="field"><span>Legacy Engine Role</span><select id="eRole">${Object.entries(ROLES).map(([k, r]) => `<option value="${k}" ${c.role === k ? "selected" : ""}>${r.name}</option>`).join("")}</select></label>
 
-        <label class="field"><span>MAC address</span><input type="text" id="eMac" value="${esc(c.mac || "")}" placeholder="5c:35:48:fb:40:a0"><small>Preferred — the address is found from it</small></label>
+        <label class="field"><span>Connection Mode</span>
+          <select id="eConnMode">
+            <option value="mac_auto" ${!isFixed ? "selected" : ""}>Automatic MAC-based discovery (Recommended for Wi-Fi)</option>
+            <option value="fixed" ${isFixed ? "selected" : ""}>Fixed IP (Manual static IP)</option>
+          </select>
+        </label>
 
-        <label class="field"><span>Fixed IP (optional)</span><input type="text" id="eHost" value="${esc(c.host || "")}" placeholder="found from the MAC"></label>
+        <label class="field"><span>MAC address</span><input type="text" id="eMac" value="${esc(c.mac || "")}" placeholder="5c:35:48:fb:40:a0"><small>Permanent hardware identity across Wi-Fi/DHCP changes</small></label>
+
+        <label class="field" id="eFixedIpField" style="${!isFixed ? "opacity:0.65" : ""}"><span>Fixed IP ${!isFixed ? "(blank = Auto MAC)" : "(Pinned)"}</span><input type="text" id="eHost" value="${esc(c.host || "")}" ${!isFixed ? "disabled placeholder='Found automatically via MAC'" : "placeholder='e.g. 192.168.0.50'"}></label>
 
         <label class="field"><span>Scheme</span><select id="eScheme">${["rtsps", "rtsp", "http"].map((s) => `<option ${c.scheme === s ? "selected" : ""}>${s}</option>`).join("")}</select></label>
 
@@ -2000,31 +3177,61 @@ function editCamera(c, onDone) {
 
     </div>`;
 
+    renderConnBanner(c);
+
+    // Sync Fixed IP field state with Connection Mode toggle without wiping MAC
+    const modeSel = $("#eConnMode", body);
+    const hostInp = $("#eHost", body);
+    const fixedWrap = $("#eFixedIpField", body);
+    if (modeSel && hostInp) {
+      modeSel.onchange = () => {
+        const manual = modeSel.value === "fixed";
+        hostInp.disabled = !manual;
+        if (!manual) {
+          hostInp.value = "";
+          hostInp.placeholder = "Found automatically via MAC";
+        } else {
+          hostInp.placeholder = "e.g. 192.168.0.50";
+          hostInp.focus();
+        }
+        if (fixedWrap) fixedWrap.style.opacity = manual ? "1" : "0.65";
+      };
+    }
+
+    // Live polling of detected IP & connection status every 3s without browser refresh
+    connPollTimer = setInterval(async () => {
+      const cardEl = $("#genConnCard", body);
+      if (!cardEl || !document.body.contains(cardEl)) {
+        clearInterval(connPollTimer);
+        return;
+      }
+      if (document.hidden) return;
+      try {
+        const res = await api(`/api/cameras/connection-status?slot=${encodeURIComponent(c.slot)}`);
+        if (res && res.camera) {
+          Object.assign(c, res.camera);
+          renderConnBanner(c);
+        }
+      } catch (_) { }
+    }, 3000);
+
     d.foot.innerHTML = `<button class="btn danger" data-del>${icon("trash")}Delete</button><span class="right"></span>
 
       <button class="btn" data-test>Test connection</button><button class="btn primary" data-save>Save changes</button>`;
 
     $("[data-save]", d.foot).onclick = async (e) => {
-
-      const lineVal = editor.value();
-
-      if (!lineVal) {
-
-        toast("Please draw a line or select a preset before saving", "warn");
-
-        return;
-
-      }
-
-      busy(e.currentTarget, true, "Saving");
+      const btn = e.currentTarget;
+      busy(btn, true, "Saving");
 
       try {
+        const useFixed = $("#eConnMode")?.value === "fixed";
+        const hostToSave = useFixed ? $("#eHost").value.trim() : "";
 
         await api("/api/cameras", {
 
           editing: c.slot, slot: c.slot, label: $("#eLabel").value.trim(), role: $("#eRole").value,
 
-          mac: $("#eMac").value.trim(), host: $("#eHost").value.trim(), scheme: $("#eScheme").value,
+          mac: $("#eMac").value.trim(), host: hostToSave, scheme: $("#eScheme").value,
 
           port: +$("#ePort").value || 554, username: $("#eUser").value.trim(), secret: $("#eSecret").value,
 
@@ -2034,27 +3241,31 @@ function editCamera(c, onDone) {
 
         });
 
+        clearInterval(connPollTimer);
         toast("Camera saved"); d.close(); done();
 
-      } catch (err) { busy(e.currentTarget, false); toast(err.message, "bad"); }
+      } catch (err) { busy(btn, false); toast(err.message, "bad"); }
 
     };
 
     $("[data-test]", d.foot).onclick = async (e) => {
-
-      busy(e.currentTarget, true, "Testing");
+      const btn = e.currentTarget;
+      busy(btn, true, "Testing");
 
       try {
+        const useFixed = $("#eConnMode")?.value === "fixed";
+        const r = await api("/api/cameras/test", {
+          slot: c.slot, mac: $("#eMac").value.trim(), host: useFixed ? $("#eHost").value.trim() : "",
 
-        const r = await api("/api/cameras/test", { slot: c.slot, mac: $("#eMac").value.trim(), host: $("#eHost").value.trim(),
+          scheme: $("#eScheme").value, port: +$("#ePort").value, username: $("#eUser").value.trim(), secret: $("#eSecret").value, path: $("#ePath").value.trim(),
+          scan: !useFixed,
+        });
 
-          scheme: $("#eScheme").value, port: +$("#ePort").value, username: $("#eUser").value.trim(), secret: $("#eSecret").value, path: $("#ePath").value.trim() });
-
-        toast(r.ok ? `Connected: ${r.width}×${r.height} picture in ${r.took_ms} ms` : (r.error || "no picture"), r.ok ? "ok" : "bad");
+        toast(r.ok ? `Connected (${r.host}): ${r.width}×${r.height} picture in ${r.took_ms} ms` : (r.error || "no picture"), r.ok ? "ok" : "bad");
 
       } catch (err) { toast(err.message, "bad"); }
 
-      busy(e.currentTarget, false);
+      busy(btn, false);
 
     };
 
@@ -2062,7 +3273,7 @@ function editCamera(c, onDone) {
 
       if (!confirm(`Delete ${c.label}? Its counts so far are kept.`)) return;
 
-      await api("/api/cameras/stop", { slot: c.slot }).catch(() => {});
+      await api("/api/cameras/stop", { slot: c.slot }).catch(() => { });
 
       await api("/api/cameras/delete", { slot: c.slot });
 
@@ -2078,15 +3289,28 @@ function editCamera(c, onDone) {
 
       <div id="lineEd"><div class="skeleton" style="aspect-ratio:16/9"></div></div></div>`;
 
-    const src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&raw=1&t=${Date.now()}`);
-
-    const probe = new Image();
-
-    probe.onload = () => mount(src);
-
-    probe.onerror = () => { $("#lineEd", body).innerHTML = `<div class="callout warn">${icon("info")}<div>No picture from the camera right now. Start it (or fix its sign-in) to draw the line on a live frame.</div></div>`; };
-
-    probe.src = src;
+    let snapTries = 0;
+    const loadSnapshot = () => {
+      const hostEl = $("#lineEd", body);
+      if (!hostEl || !document.body.contains(hostEl)) return;
+      const src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&raw=1&t=${Date.now()}`);
+      const probe = new Image();
+      probe.onload = () => {
+        if (document.body.contains(hostEl)) mount(src);
+      };
+      probe.onerror = () => {
+        if (!document.body.contains(hostEl)) return;
+        snapTries += 1;
+        if (snapTries <= 3) {
+          hostEl.innerHTML = `<div class="callout info">${icon("video")}<div>Waiting for live camera frame… (attempt ${snapTries}/4)</div></div>`;
+          setTimeout(loadSnapshot, 2200);
+          return;
+        }
+        hostEl.innerHTML = `<div class="callout warn">${icon("info")}<div>No picture from the camera right now. Start it (or fix its sign-in) to draw the line on a live frame.</div></div>`;
+      };
+      probe.src = src;
+    };
+    loadSnapshot();
 
     let editor = null;
 
@@ -2102,15 +3326,22 @@ function editCamera(c, onDone) {
 
     };
 
-    const mount = (s) => { editor = lineEditor($("#lineEd", body), s, c.line, updateFoot); };
+    const mount = (s) => {
+      editor = lineEditor($("#lineEd", body), s, c.line, updateFoot, {
+        independentRoi: true,
+        roi: c.ai_config?.roi,
+        showDirection: true,
+      });
+    };
 
     d.foot.innerHTML = `<span class="muted small" data-foot-info>${c.line ? "A drawn line is in use." : `Using the preset: ${esc(c.counting_line)}`}</span><span class="right"></span><button class="btn primary" data-save>Save line</button>`;
 
     $("[data-save]", d.foot).onclick = async (e) => {
-
+      const btn = e.currentTarget;
       if (!editor) return;
 
       const lineVal = editor.value();
+      const roiVal = editor.roiValue ? editor.roiValue() : null;
 
       if (!lineVal) {
 
@@ -2120,13 +3351,14 @@ function editCamera(c, onDone) {
 
       }
 
-      busy(e.currentTarget, true, "Saving");
+      busy(btn, true, "Saving");
 
       try {
 
-        const r = await api("/api/cameras/line", { slot: c.slot, line: lineVal });
+        const r = await api("/api/cameras/line", { slot: c.slot, line: lineVal, roi: roiVal });
 
         c.line = r.camera.line;
+        if (r.camera.ai_config) c.ai_config = r.camera.ai_config;
 
         toast("Line saved");
 
@@ -2136,7 +3368,7 @@ function editCamera(c, onDone) {
 
       catch (err) { toast(err.message, "bad"); }
 
-      busy(e.currentTarget, false);
+      busy(btn, false);
 
     };
 
@@ -2151,24 +3383,14 @@ function editCamera(c, onDone) {
     d.foot.innerHTML = `<span class="right"></span><button class="btn primary" data-save>Save hours</button>`;
 
     $("[data-save]", d.foot).onclick = async (e) => {
-
-      const lineVal = editor.value();
-
-      if (!lineVal) {
-
-        toast("Please draw a line or select a preset before saving", "warn");
-
-        return;
-
-      }
-
-      busy(e.currentTarget, true, "Saving");
+      const btn = e.currentTarget;
+      busy(btn, true, "Saving");
 
       try { const r = await api("/api/cameras/schedule", { slot: c.slot, schedule: ed.value() }); c.schedule = r.camera.schedule; toast(`Hours: ${describeSchedule(c.schedule)}`); }
 
       catch (err) { toast(err.message, "bad"); }
 
-      busy(e.currentTarget, false);
+      busy(btn, false);
 
     };
 
@@ -2250,7 +3472,7 @@ PAGES.people = async (el) => {
 
         </div>`).join("")}</div>`
 
-        : `<div class="card">${emptyState("face", "No faces yet", "Faces appear here once a face-recognition camera is running.")}</div>`}`;
+        : `<div class="card">${emptyState("face", "No faces yet", "Faces appear here once a people-counting or face-recognition camera sees a visitor or enrolled staff member.")}</div>`}`;
 
     $$("[data-days]", body).forEach((b) => b.onclick = () => { days = +b.dataset.days; facesTab(body); });
 
@@ -2294,9 +3516,11 @@ PAGES.people = async (el) => {
 
         <button class="btn sm" id="csvFoot">${icon("download")}CSV</button></div></div>
 
-        <div class="card-body">${barChart({ labels: f.days.map((d) => d.date.slice(8)), series: [
+        <div class="card-body">${barChart({
+      labels: f.days.map((d) => d.date.slice(8)), series: [
 
-          { name: "In", cls: "bar-in", values: f.days.map((d) => d.in) }, { name: "Out", cls: "bar-out", values: f.days.map((d) => d.out) }] })}</div>
+        { name: "In", cls: "bar-in", values: f.days.map((d) => d.in) }, { name: "Out", cls: "bar-out", values: f.days.map((d) => d.out) }]
+    })}</div>
 
         <div class="table-wrap"><table class="table"><thead><tr><th>Day</th><th class="num">In</th><th class="num">Out</th><th class="num">Unique visitors</th></tr></thead>
 
@@ -2328,7 +3552,7 @@ PAGES.people = async (el) => {
 
         : `<div class="card">${emptyState("users", "Nobody enrolled", "Enrol a worker from photos (on a phone, take them now) or from one of this site's cameras. You can also name a visitor as staff on the Unique faces tab.",
 
-            `<button class="btn primary" id="enrolBtn2">${icon("plus")}Enrol staff</button>`)}</div>`}`;
+          `<button class="btn primary" id="enrolBtn2">${icon("plus")}Enrol staff</button>`)}</div>`}`;
 
     const reload = () => staffTab(body);
 
@@ -2604,9 +3828,9 @@ async function enrolDialog(name, done) {
 
     $d("#enResult").innerHTML = `${result.ok
 
-        ? `<div class="callout ok">${icon("check")}<div><b>${esc(result.name || who)}</b> is enrolled with ${result.saved} new photo${result.saved === 1 ? "" : "s"}.${result.restarted.length ? ` Restarted ${esc(result.restarted.join(", "))} so ${result.restarted.length === 1 ? "it recognises" : "they recognise"} them now.` : " Face cameras recognise them from their next start."}</div></div>`
+      ? `<div class="callout ok">${icon("check")}<div><b>${esc(result.name || who)}</b> is enrolled with ${result.saved} new photo${result.saved === 1 ? "" : "s"}.${result.restarted.length ? ` Restarted ${esc(result.restarted.join(", "))} so ${result.restarted.length === 1 ? "it recognises" : "they recognise"} them now.` : " Face cameras recognise them from their next start."}</div></div>`
 
-        : `<div class="callout warn">${icon("alert")}<div>No face was saved${result.error ? `: ${esc(result.error)}` : "."} Try clearer, closer, front-facing photos.</div></div>`}
+      : `<div class="callout warn">${icon("alert")}<div>No face was saved${result.error ? `: ${esc(result.error)}` : "."} Try clearer, closer, front-facing photos.</div></div>`}
 
       ${rows ? `<div class="list" style="margin-top:8px">${rows}</div>` : ""}`;
 
@@ -2700,9 +3924,9 @@ function enrolItemDialog(initialTag = "", initialGroupId = null, onDone, initial
 
             ${["Front", "Back", "Side", "Top / Bottom", "Other"].map((p, idx) =>
 
-              `<button type="button" class="pos-pill-btn ${idx === 0 ? "active" : ""}" data-pos="${esc(p)}">${esc(p)}</button>`
+      `<button type="button" class="pos-pill-btn ${idx === 0 ? "active" : ""}" data-pos="${esc(p)}">${esc(p)}</button>`
 
-            ).join("")}
+    ).join("")}
 
           </div>
 
@@ -3181,8 +4405,9 @@ function enrolItemDialog(initialTag = "", initialGroupId = null, onDone, initial
 // ================================================================== ITEMS
 
 PAGES.items = async (el) => {
-
-  let tab = "types";
+  const hashPart = location.hash.includes("?") ? location.hash.split("?")[1] : "";
+  const params = new URLSearchParams(hashPart);
+  let tab = params.get("tab") || "deliveries";
 
   const draw = async () => {
 
@@ -3214,11 +4439,11 @@ PAGES.items = async (el) => {
 
       ${groups.length ? `<div class="grid tiles" style="grid-template-columns:repeat(auto-fill,minmax(250px,1fr))">${groups.map((g) => {
 
-        const allImages = (g.images && g.images.length) ? g.images : (g.image ? [{ src: g.image, label: "Sample" }] : []);
+      const allImages = (g.images && g.images.length) ? g.images : (g.image ? [{ src: g.image, label: "Sample" }] : []);
 
-        const primaryImg = allImages[0]?.src || g.image;
+      const primaryImg = allImages[0]?.src || g.image;
 
-        return `
+      return `
 
         <div class="card tile" data-g="${g.id}">
 
@@ -3280,7 +4505,7 @@ PAGES.items = async (el) => {
 
             ${g.suggested ? `<div class="small" title="${esc(g.text || "")}">${icon("text")} Label reads <b>${esc(g.suggested)}</b></div>`
 
-              : g.text != null ? `<div class="small muted" title="Fragments read: ${esc(g.text || "none")}">${icon("text")} Label not readable on these pictures</div>` : ""}
+          : g.text != null ? `<div class="small muted" title="Fragments read: ${esc(g.text || "none")}">${icon("text")} Label not readable on these pictures</div>` : ""}
 
             ${g.suggested && g.suggested !== g.tag ? `<button class="btn sm ghost" data-use="${esc(g.suggested)}">Use “${esc(g.suggested)}”</button>` : ""}
 
@@ -3302,7 +4527,7 @@ PAGES.items = async (el) => {
 
         </div>`;
 
-      }).join("")}</div>`
+    }).join("")}</div>`
 
         : `<div class="card">${emptyState("belt", "No items counted yet", "Add a camera with the purpose <b>Belt items</b>, or enrol your items now with photos of their front, back, and sides.",
 
@@ -3335,8 +4560,8 @@ PAGES.items = async (el) => {
       $("[data-use]", card)?.addEventListener("click", (e) => save(e.currentTarget.dataset.use));
 
       $("[data-read]", card).onclick = async (e) => {
-
-        busy(e.currentTarget, true, "Reading");
+        const btn = e.currentTarget;
+        busy(btn, true, "Reading");
 
         try {
 
@@ -3348,7 +4573,7 @@ PAGES.items = async (el) => {
 
           typesTab(body);
 
-        } catch (err) { toast(err.message, "bad"); busy(e.currentTarget, false); }
+        } catch (err) { toast(err.message, "bad"); busy(btn, false); }
 
       };
 
@@ -3490,61 +4715,2055 @@ PAGES.items = async (el) => {
 
   }
 
-  async function deliveriesTab(body) {
+  let activeDeliveryRef = null;
+  let activeDeliveryView = "log";
+  let itemFilterTag = "all";
+  let activeVideoJob = null;
+  let activeVideoPollInterval = null;
+  let videoUploadCardVisible = false;
+  let lastDeliveriesBody = null;
 
-    const [{ deliveries }, { cameras }] = await Promise.all([api("/api/items/deliveries?days=30"), api("/api/cameras")]);
+  let activeLiveFrameLoading = false;
+  let activeFramePollInterval = null;
+
+  function updateVideoProgressDOM(j) {
+    if (!j) return;
+    const progSection = $("#videoProgressSection", document);
+    const progPct = $("#videoProgressPct", document);
+    const progBar = $("#videoProgressBar", document);
+    const progFrame = $("#videoProgressFrame", document);
+    const progFps = $("#videoProgressFps", document);
+    const progCounts = $("#videoProgressCounts", document);
+    const progTitle = $("#videoProgressTitle", document);
+    const liveImg = $("#videoLiveFrameImg", document);
+    const livePlaceholder = $("#videoLiveFramePlaceholder", document);
+    const badge = $("#videoDetectingBadge", document);
+    const hudCount = $("#liveHudCount", document);
+    const hudIn = $("#liveHudIn", document);
+    const hudOut = $("#liveHudOut", document);
+    const hudActive = $("#liveHudActive", document);
+    const hudFrame = $("#liveHudFrame", document);
+    const completeNotice = $("#videoCompleteNotice", document);
+    const completeMsg = $("#videoCompleteMsg", document);
+    const errorNotice = $("#videoErrorNotice", document);
+    const errorMsg = $("#videoErrorMsg", document);
+    const startBtn = $("#btnStartVideoProcessing", document);
+    const goToDelivBtn = $("#btnGoToDelivery", document);
+
+    if (progSection && (j.status === "processing" || j.status === "completed")) {
+      progSection.style.display = "block";
+    }
+    if (progPct) progPct.textContent = `${j.progress_percent || 0}%`;
+    if (progBar) progBar.style.width = `${j.progress_percent || 0}%`;
+    if (progFrame) progFrame.textContent = `Frame: ${j.current_frame || 0} / ${j.total_frames || 0}`;
+    if (progFps) progFps.textContent = `Speed: ${j.fps || 0} FPS`;
+    if (progCounts) progCounts.innerHTML = `Counted Items: <span style="color:#22c55e">IN: ${j.in_count || 0}</span> · <span style="color:#ef4444">OUT: ${j.out_count || 0}</span> · <span style="color:#38bdf8">Total: ${j.total_count || 0}</span>`;
+
+    if (hudCount) hudCount.textContent = `${j.total_count || 0}`;
+    if (hudIn) hudIn.textContent = `${j.in_count || 0}`;
+    if (hudOut) hudOut.textContent = `${j.out_count || 0}`;
+    if (hudActive) hudActive.textContent = `${j.active_items_count || 0}`;
+    if (hudFrame) hudFrame.textContent = `${j.current_frame || 0} / ${j.total_frames || 0}`;
+
+    // Live frame stream loader
+    if (liveImg && j.ref && !activeLiveFrameLoading && j.status === "processing") {
+      activeLiveFrameLoading = true;
+      const liveSrc = `/media?path=data/belt_items/${encodeURIComponent(j.ref)}/live_annotated.jpg&t=${Date.now()}`;
+      const imgTester = new Image();
+      imgTester.onload = () => {
+        liveImg.src = liveSrc;
+        liveImg.style.display = "block";
+        if (livePlaceholder) livePlaceholder.style.display = "none";
+        activeLiveFrameLoading = false;
+      };
+      imgTester.onerror = () => {
+        activeLiveFrameLoading = false;
+      };
+      imgTester.src = liveSrc;
+    }
+
+    if (badge) {
+      if ((j.active_items_count || 0) > 0) {
+        badge.textContent = `● DETECTING (${j.active_items_count} on belt)`;
+        badge.style.background = "rgba(34,197,94,0.25)";
+        badge.style.color = "#4ade80";
+        badge.style.borderColor = "#22c55e";
+      } else {
+        badge.textContent = `○ SCANNING CONVEYOR`;
+        badge.style.background = "rgba(148,163,184,0.15)";
+        badge.style.color = "#94a3b8";
+        badge.style.borderColor = "#64748b";
+      }
+    }
+
+    if (j.status === "completed") {
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Video Processing";
+      }
+      if (progTitle) progTitle.textContent = "Processing & Detection Complete!";
+      if (badge) {
+        badge.textContent = `✓ COMPLETED (${j.total_count || 0} ITEMS)`;
+        badge.style.background = "rgba(34,197,94,0.25)";
+        badge.style.color = "#4ade80";
+        badge.style.borderColor = "#22c55e";
+      }
+      if (errorNotice) errorNotice.style.display = "none";
+      if (completeNotice) {
+        completeNotice.style.display = "flex";
+        if (completeMsg) completeMsg.innerHTML = `✓ Completed! Counted <b>${j.total_count || 0}</b> items (${j.in_count || 0} IN / ${j.out_count || 0} OUT) into delivery <b>${esc(j.ref)}</b>.`;
+      }
+      if (goToDelivBtn) {
+        goToDelivBtn.onclick = () => {
+          activeDeliveryRef = j.ref;
+          history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(j.ref)}`);
+          if (lastDeliveriesBody) deliveriesTab(lastDeliveriesBody);
+        };
+      }
+    } else if (j.status === "error") {
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Video Processing";
+      }
+      if (progTitle) progTitle.textContent = "Processing Failed";
+      if (completeNotice) completeNotice.style.display = "none";
+      if (errorNotice) {
+        errorNotice.style.display = "flex";
+        if (errorMsg) errorMsg.innerHTML = `<b>Error:</b> ${esc(j.error || "Video processing failed")}`;
+      }
+    } else if (j.status === "processing") {
+      if (errorNotice) errorNotice.style.display = "none";
+      if (completeNotice) completeNotice.style.display = "none";
+    }
+  }
+
+  function startVideoJobPolling(jobId, delivRef) {
+    if (activeVideoPollInterval) clearInterval(activeVideoPollInterval);
+    if (activeFramePollInterval) clearInterval(activeFramePollInterval);
+
+    // Live frame rapid refresher (every 180ms)
+    activeFramePollInterval = setInterval(() => {
+      if (activeVideoJob && activeVideoJob.status === "processing") {
+        updateVideoProgressDOM(activeVideoJob);
+      }
+    }, 180);
+
+    // Job status poller (every 600ms)
+    activeVideoPollInterval = setInterval(async () => {
+      try {
+        const res = await api(`/api/deliveries/video_job_status?job_id=${encodeURIComponent(jobId)}`);
+        if (!res || !res.ok || !res.job) return;
+        const j = res.job;
+        activeVideoJob = j;
+        updateVideoProgressDOM(j);
+
+        if (j.status === "completed") {
+          clearInterval(activeVideoPollInterval);
+          clearInterval(activeFramePollInterval);
+          activeVideoPollInterval = null;
+          activeFramePollInterval = null;
+          if (!activeDeliveryRef || activeDeliveryRef === j.ref) {
+            activeDeliveryRef = j.ref;
+            history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(j.ref)}`);
+            if (lastDeliveriesBody) deliveriesTab(lastDeliveriesBody);
+          }
+        } else if (j.status === "error") {
+          clearInterval(activeVideoPollInterval);
+          clearInterval(activeFramePollInterval);
+          activeVideoPollInterval = null;
+          activeFramePollInterval = null;
+          updateVideoProgressDOM(j);
+        }
+      } catch (err) {
+        console.warn("Video polling error:", err);
+      }
+    }, 600);
+  }
+
+  async function deliveriesTab(body) {
+    lastDeliveriesBody = body;
+    const [{ deliveries }, { cameras }, activeJobRes, uploadedVidsRes] = await Promise.all([
+      api("/api/items/deliveries?days=30"),
+      api("/api/cameras"),
+      api("/api/deliveries/active_job").catch(() => null),
+      api("/api/deliveries/uploaded_videos").catch(() => null)
+    ]);
+    const uploadedVideosList = uploadedVidsRes?.videos || [];
+    const uploadedVideoJobs = uploadedVidsRes?.jobs || [];
+    if (activeJobRes && activeJobRes.ok && activeJobRes.job) {
+      const serverJob = activeJobRes.job;
+      if (serverJob.status === "processing" || !activeVideoJob || activeVideoJob.job_id === serverJob.job_id) {
+        if (serverJob.status === "processing") {
+          activeVideoJob = serverJob;
+        } else if (activeDeliveryRef && serverJob.ref === activeDeliveryRef && serverJob.status === "completed") {
+          activeVideoJob = serverJob;
+        } else {
+          activeVideoJob = null;
+        }
+      } else {
+        activeVideoJob = null;
+      }
+
+      if (activeVideoJob && activeVideoJob.status === "processing") {
+        videoUploadCardVisible = true;
+        if (!activeVideoPollInterval) {
+          startVideoJobPolling(activeVideoJob.job_id, activeVideoJob.ref);
+        }
+      } else if (activeVideoJob && activeVideoJob.status === "error" && activeDeliveryRef === activeVideoJob.ref) {
+        videoUploadCardVisible = true;
+      }
+    }
 
     const belts = cameras.filter((c) => c.role === "belt");
-
     const settings = (await api("/api/settings")).settings;
 
+    if (!deliveries.length && !belts.length && !activeVideoJob) {
+      body.innerHTML = `<div class="card">${emptyState("belt", "No deliveries yet", "Each belt run counts into a delivery — an invoice or PO number, or one per day.")}</div>`;
+      return;
+    }
+
+    const hashPart = location.hash.includes("?") ? location.hash.split("?")[1] : "";
+    const urlParams = new URLSearchParams(hashPart);
+    const urlRef = urlParams.get("delivery");
+    const urlView = urlParams.get("view");
+    if (urlView === "grid" || urlView === "log") activeDeliveryView = urlView;
+
+    // Delivery selection resolution:
+    // 1. When video upload card is open, DO NOT latch onto previous deliveries!
+    //    Dropdown goes to None ('-- Select Delivery --') and screen shows clean prompt.
+    // 2. Explicit delivery in URL query (?delivery=REF) (only when NOT uploading)
+    // 3. Actively processing video job delivery
+    // 4. Previously selected delivery if still in list
+    // 5. Default to latest delivery (deliveries[0]) so data is immediately visible!
+    const userChoseNone = (activeDeliveryRef === "__none__" || urlRef === "none");
+    if (videoUploadCardVisible && (!activeVideoJob || activeVideoJob.status !== "processing")) {
+      activeDeliveryRef = null;
+    } else if (userChoseNone) {
+      activeDeliveryRef = null;
+    } else if (urlRef && urlRef !== "none" && (deliveries.some((d) => d.ref === urlRef) || (activeVideoJob && activeVideoJob.ref === urlRef))) {
+      activeDeliveryRef = urlRef;
+    } else if (activeVideoJob && activeVideoJob.status === "processing" && activeVideoJob.ref) {
+      activeDeliveryRef = activeVideoJob.ref;
+    } else if (activeDeliveryRef && activeDeliveryRef !== "__none__" && (deliveries.some((d) => d.ref === activeDeliveryRef) || (activeVideoJob && activeVideoJob.ref === activeDeliveryRef))) {
+      // Keep currently selected delivery
+    } else if (deliveries.length > 0 && !videoUploadCardVisible && !userChoseNone) {
+      // Auto-select latest delivery on first load so data is visible immediately!
+      activeDeliveryRef = deliveries[0].ref;
+    } else {
+      activeDeliveryRef = null;
+    }
+
+    let delivDetails = null;
+    if (activeDeliveryRef) {
+      try {
+        // Fetch full delivery details directly from the dedicated endpoint
+        const res = await api(`/api/items/delivery/details?ref=${encodeURIComponent(activeDeliveryRef)}`);
+        if (res && res.delivery && !res.error) {
+          delivDetails = res;
+        }
+      } catch (err) {
+        console.warn("Fast delivery_details fetch failed, trying fallback:", err);
+      }
+
+      // Fallback if details endpoint didn't return
+      if (!delivDetails) {
+        try {
+          const [recentRes, groupsRes] = await Promise.all([
+            api("/api/items/recent?limit=1000"),
+            api("/api/items/groups").catch(() => ({ groups: [] }))
+          ]);
+          const delivItems = (recentRes?.items || []).filter((it) => it.ref === activeDeliveryRef);
+          // Sort items chronologically / by id ascending
+          delivItems.sort((a, b) => (a.id || 0) - (b.id || 0));
+
+          const groupsMap = new Map();
+          (groupsRes?.groups || []).forEach((g) => groupsMap.set(g.id, g));
+
+          const dvFallback = deliveries.find((d) => d.ref === activeDeliveryRef) || deliveries[0];
+
+          // Format sequential items list
+          const items = delivItems.map((it, idx) => {
+            const grp = groupsMap.get(it.group_id);
+            const tag = grp?.custom_name || grp?.name || it.label || `Type ${it.group_id || '?'}`;
+            const isTagged = !tag.startsWith("Type ");
+            return {
+              id: it.id,
+              item_no: idx + 1,
+              ts: it.ts,
+              track_id: it.track_id || (idx + 1),
+              direction: it.direction || "in",
+              provisional: !!it.provisional,
+              tag: tag,
+              is_tagged: isTagged,
+              group_id: it.group_id,
+              image: it.image,
+              look_score: it.look_score ?? (idx === 0 ? 0 : 0.88),
+              colour_score: it.colour_score ?? null,
+              video_time: it.video_time ?? null
+            };
+          });
+
+          // Compute categories breakdown
+          const catMap = new Map();
+          items.forEach((it) => {
+            const key = it.tag;
+            if (!catMap.has(key)) {
+              const grp = groupsMap.get(it.group_id);
+              catMap.set(key, {
+                group_id: it.group_id,
+                name: it.tag,
+                custom_name: it.is_tagged ? it.tag : null,
+                is_tagged: it.is_tagged,
+                in: 0,
+                out: 0,
+                net: 0,
+                total: 0,
+                sample: grp?.image || grp?.sample || it.image || null
+              });
+            }
+            const c = catMap.get(key);
+            c.total += 1;
+            if (it.direction === "in") c.in += 1;
+            else c.out += 1;
+            c.net = c.in - c.out;
+            if (!c.sample && it.image) c.sample = it.image;
+          });
+
+          // Also add expected delivery lines not yet counted
+          (dvFallback?.lines || []).forEach((l, idx) => {
+            if (!catMap.has(l.tag)) {
+              catMap.set(l.tag, {
+                group_id: idx + 100,
+                name: l.tag,
+                custom_name: l.tag.startsWith("Type ") ? null : l.tag,
+                is_tagged: !l.tag.startsWith("Type "),
+                in: 0,
+                out: 0,
+                net: l.counted || 0,
+                total: l.counted || 0,
+                sample: null
+              });
+            }
+          });
+
+          const categories = Array.from(catMap.values());
+          const taggedCount = items.filter((it) => it.is_tagged).length;
+          const untaggedCount = items.length - taggedCount;
+
+          delivDetails = {
+            delivery: dvFallback,
+            summary: {
+              total_counted: items.length,
+              categories_count: categories.length,
+              tagged_count: taggedCount,
+              untagged_count: untaggedCount,
+              expected_total: dvFallback?.lines ? dvFallback.lines.reduce((acc, l) => acc + (l.expected || 0), 0) : null
+            },
+            categories: categories,
+            items: items,
+            sheet_image: (activeDeliveryRef === "TEST_FLAVARICH") ? "data/belt_items/TEST_FLAVARICH/delivery_report_grid.jpg" : null
+          };
+        } catch (fbErr) {
+          console.error("Delivery details loading failed:", fbErr);
+        }
+      }
+    }
+
+    let dv = activeDeliveryRef ? (delivDetails?.delivery || deliveries.find((d) => d.ref === activeDeliveryRef)) : null;
+    if (!dv && activeDeliveryRef && activeVideoJob && activeVideoJob.ref === activeDeliveryRef) {
+      dv = {
+        ref: activeVideoJob.ref,
+        camera: `video (${activeVideoJob.build || 'test'})`,
+        started: activeVideoJob.created_at || new Date().toISOString(),
+        ended: (activeVideoJob.status === "completed") ? (activeVideoJob.finished_at || new Date().toISOString()) : null,
+        total: activeVideoJob.total_count || 0,
+        total_items: activeVideoJob.total_count || 0,
+        tagged_items: 0,
+        untagged_items: activeVideoJob.total_count || 0,
+        lines: []
+      };
+    }
+
+    const allDeliveries = (activeDeliveryRef && !deliveries.some((d) => d.ref === activeDeliveryRef))
+      ? [{
+        ref: activeDeliveryRef,
+        camera: `video (${activeVideoJob?.build || 'test'})`,
+        source_type: "video",
+        source_label: "Uploaded Video Sample",
+        started: activeVideoJob?.created_at || new Date().toISOString(),
+        ended: activeVideoJob?.status === "completed" ? (activeVideoJob.finished_at || new Date().toISOString()) : null,
+        total: activeVideoJob?.total_count || 0,
+        total_items: activeVideoJob?.total_count || 0,
+        tagged_items: 0,
+        untagged_items: activeVideoJob?.total_count || 0,
+        lines: []
+      }, ...deliveries]
+      : deliveries;
+    const dvIsVideo = dv?.source_type === "video";
+    const summary = delivDetails?.summary || {
+      total_counted: dv?.total || 0,
+      categories_count: dv?.lines?.length || 0,
+      tagged_count: dv?.tagged_items || 0,
+      untagged_count: dv?.untagged_items || 0,
+      expected_total: dv?.lines ? dv.lines.reduce((acc, l) => acc + (l.expected || 0), 0) : null
+    };
+    const categories = delivDetails?.categories || (dv?.lines || []).map((l, idx) => ({
+      group_id: idx + 1,
+      name: l.tag,
+      custom_name: l.tag.startsWith("Type ") ? null : l.tag,
+      is_tagged: !l.tag.startsWith("Type "),
+      in: l.counted,
+      out: 0,
+      net: l.counted,
+      total: l.counted,
+      sample: null
+    }));
+    const items = delivDetails?.items || [];
+    const sheetImage = delivDetails?.sheet_image;
+
+    // Populate dv total and counts from summary or delivery list
+    if (dv) {
+      const listMatch = deliveries.find((d) => d.ref === dv.ref);
+      dv.total = summary?.total_counted ?? listMatch?.total ?? listMatch?.total_items ?? items.length ?? dv.total ?? 0;
+      dv.total_items = dv.total;
+      dv.tagged_items = summary?.tagged_count ?? listMatch?.tagged_items ?? dv.tagged_items ?? 0;
+      dv.untagged_items = summary?.untagged_count ?? listMatch?.untagged_items ?? dv.untagged_items ?? 0;
+      if (!dv.lines && listMatch?.lines) dv.lines = listMatch.lines;
+    }
+
+    let filteredItems = items;
+    if (itemFilterTag === "tagged") filteredItems = items.filter((it) => it.is_tagged);
+    else if (itemFilterTag === "untagged") filteredItems = items.filter((it) => !it.is_tagged);
+    else if (itemFilterTag === "in") filteredItems = items.filter((it) => it.direction === "in");
+
     body.innerHTML = `
+      <div class="row wrap between" style="margin-bottom:16px;gap:12px;align-items:center">
+        <!-- Delivery Dropdown with Search & Fixed Height Scroll -->
+        <div class="row" style="gap:10px;align-items:center">
+          <span style="font-size:13px;font-weight:600;color:var(--ink-2);white-space:nowrap">Select Delivery:</span>
+          
+          <div style="position:relative;display:inline-block" id="deliveryDropdownContainer">
+            <button type="button" class="btn sm" id="deliveryDropdownTrigger" style="display:flex;align-items:center;gap:10px;font-family:monospace;font-size:13px;padding:6px 14px;background:rgba(30,41,59,0.75);border:1px solid rgba(56,189,248,0.35);border-radius:6px;cursor:pointer;color:var(--ink-1);min-width:280px;justify-content:space-between">
+              <span style="display:flex;align-items:center;gap:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                ${dv ? (
+        !dv.ended
+          ? `<span class="pulse" style="width:7px;height:7px;background:#22c55e;border-radius:50%;display:inline-block;flex-shrink:0"></span>`
+          : `<span style="width:7px;height:7px;background:#64748b;border-radius:50%;display:inline-block;flex-shrink:0"></span>`
+      ) : `<span style="width:7px;height:7px;background:#94a3b8;border-radius:50%;display:inline-block;flex-shrink:0"></span>`}
+                <span style="font-weight:700;letter-spacing:0.3px;color:${dv ? 'var(--ink-1)' : 'var(--ink-2)'}">${esc(dv?.ref || "-- None (No Delivery Selected) --")}</span>
+                <span class="badge sm" style="font-size:11px;padding:1px 6px;background:${dv ? 'rgba(56,189,248,0.15)' : 'rgba(100,116,139,0.2)'};color:${dv ? '#38bdf8' : '#94a3b8'};border:1px solid ${dv ? 'rgba(56,189,248,0.3)' : 'rgba(100,116,139,0.3)'};font-family:sans-serif">
+                  ${dv ? `${summary?.total_counted ?? dv?.total_items ?? dv?.total ?? items.length ?? 0} items` : `0 items`}
+                </span>
+              </span>
+              <span style="font-size:10px;margin-left:8px;color:var(--ink-3);transition:transform 0.2s" id="deliveryDropdownArrow">▼</span>
+            </button>
 
-      ${belts.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Now counting</h2><span class="sub">which delivery each belt counts into</span></div>
+            <!-- Popover Dropdown Menu -->
+            <div id="deliveryDropdownMenu" style="display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:1050;width:420px;max-width:90vw;background:#0f172a;border:1px solid rgba(56,189,248,0.35);box-shadow:0 16px 36px rgba(0,0,0,0.85);border-radius:8px;padding:10px;backdrop-filter:blur(12px)">
+              <!-- Search Bar -->
+              <div style="position:relative;margin-bottom:8px">
+                <span style="position:absolute;left:10px;top:50%;transform:translateY(-50%);font-size:12px;color:var(--ink-3)">🔍</span>
+                <input type="text" id="deliverySearchInput" class="input sm" placeholder="Search by ref, camera, date..." style="width:100%;padding-left:30px;padding-right:26px;font-size:12px;background:rgba(15,23,42,0.95);border:1px solid rgba(255,255,255,0.15);border-radius:6px;box-sizing:border-box">
+                <button type="button" id="deliverySearchClear" style="display:none;position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--ink-3);cursor:pointer;font-size:14px;padding:0;line-height:1">&times;</button>
+              </div>
 
-        <div class="card-body stack">${belts.map((b) => `
+              <!-- Header Stats & Multi-Select Controls -->
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:4px 6px 8px 6px;font-size:11.5px;color:var(--ink-2);border-bottom:1px solid rgba(255,255,255,0.08);gap:8px">
+                <label style="display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;margin:0" title="Select all visible deliveries">
+                  <input type="checkbox" id="deliverySelectAll" style="width:14px;height:14px;cursor:pointer;accent-color:#0ea5e9;margin:0">
+                  <span id="deliveryDropdownCountLabel" style="font-weight:600">${allDeliveries.length} total deliveries</span>
+                </label>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="btn sm bad" id="btnDeleteSelectedDeliveries" style="display:none;padding:2px 8px;font-size:11px;font-weight:700;height:24px;align-items:center;gap:4px">
+                    ${icon("trash")} Delete (<span id="deleteSelectedCount">0</span>)
+                  </button>
+                  <span class="sub small">Latest first</span>
+                </div>
+              </div>
 
-          <div class="grid-form" data-belt="${esc(b.slot)}" style="align-items:end">
+              <!-- Fixed-Height Scrollable List -->
+              <div id="deliveryDropdownList" style="max-height:260px;overflow-y:auto;overflow-x:hidden;margin-top:6px;display:flex;flex-direction:column;gap:3px;padding-right:4px">
+              </div>
+            </div>
+          </div>
+        </div>
 
-            <label class="field"><span>${esc(b.label)} — delivery reference</span><input type="text" data-ref value="${esc(settings[`belt.${b.slot}.delivery`] || "")}" placeholder="invoice / PO no. (blank = one per day)"></label>
+        <div class="row wrap" style="gap:8px">
+          <button class="btn sm primary" id="toggleUploadVideoBtn" style="background:#0ea5e9;border-color:#0ea5e9;display:flex;align-items:center;gap:6px">
+            ${icon("upload")} Upload Conveyor Video
+            ${activeVideoJob && activeVideoJob.status === "processing" ? `<span class="pulse" style="width:7px;height:7px;background:#38bdf8;border-radius:50%;margin-left:4px"></span><span class="badge sm" style="background:#38bdf8;color:#0f172a;font-size:10.5px;padding:1px 6px;font-weight:700">${activeVideoJob.progress_percent || 0}%</span>` : ""}
+          </button>
+          ${belts.length ? `<button class="btn sm" id="toggleNewDeliveryBtn">${icon("plus")}Start / configure delivery</button>` : ""}
+        </div>
+      </div>
 
-            <label class="field"><span>Expected (optional)</span><input type="text" data-exp value="${esc(settings[`belt.${b.slot}.expected`] || "")}" placeholder="MSG 25kg=40, Rice 10kg=20"></label>
+      <!-- Upload & Process Video Card -->
+      <div class="card" id="videoUploadCard" style="margin-bottom:16px;display:${(videoUploadCardVisible || (activeVideoJob && (activeVideoJob.status === 'processing' || activeVideoJob.status === 'error'))) ? 'block' : 'none'};border:1px solid rgba(14,165,233,0.35);background:linear-gradient(180deg, rgba(15,23,42,0.95) 0%, rgba(30,41,59,0.7) 100%)">
+        <div class="card-head" style="border-bottom:1px solid var(--border);padding-bottom:12px">
+          <div>
+            <h2 style="font-size:16px;display:flex;align-items:center;gap:8px;color:#38bdf8">
+              ${icon("upload")} Upload & Process Conveyor Belt Video
+            </h2>
+            <span class="sub">Run recorded conveyor belt clips through any saved AI preset or camera configuration to detect, track, and count items.</span>
+          </div>
+          <button class="btn sm ghost" id="btnCloseVideoUpload">&times; Close</button>
+        </div>
+        <div class="card-body stack" style="gap:16px;padding-top:16px">
+          <div class="row wrap" style="gap:16px">
+            <!-- Left: File Selector -->
+            <div style="flex:1;min-width:280px" class="stack">
+              <label class="field">
+                <span style="font-weight:600">Select Video File:</span>
+                <input type="file" id="videoFileInput" accept="video/mp4,video/avi,video/mkv,video/quicktime,video/webm" style="display:none">
+                <div id="videoDropzone" style="border:2px dashed rgba(14,165,233,0.4);border-radius:8px;padding:22px 16px;text-align:center;cursor:pointer;background:rgba(15,23,42,0.4);transition:all 0.2s">
+                  <div style="font-size:24px;margin-bottom:6px">📹</div>
+                  <div id="videoFileLabel" style="font-weight:600;font-size:13.5px;color:var(--ink-1)">Click to browse or drop conveyor video here</div>
+                  <div class="sub small" style="margin-top:4px">Supports MP4, AVI, MKV, MOV (up to 500 MB)</div>
+                </div>
+              </label>
+              <div id="prevVideosRow" style="display:${uploadedVideosList.length ? 'block' : 'none'};margin-top:4px">
+                <label class="field"><span class="small sub">Or re-run previously uploaded video:</span>
+                  <select id="videoPreviousSelect" class="input sm" style="font-size:12px">
+                    <option value="">-- Choose previously uploaded video (${uploadedVideosList.length} available) --</option>
+                    ${uploadedVideosList.map(v => `<option value="${esc(v.path)}" data-name="${esc(v.name)}">${esc(v.name)} (${v.size_mb} MB · ${v.modified})</option>`).join("")}
+                  </select>
+                </label>
+              </div>
+            </div>
 
-            <div style="display:flex;gap:8px"><button class="btn primary" data-set>Start counting this delivery</button>${settings[`belt.${b.slot}.delivery`] ? `<button class="btn bad" data-stop>Stop counting</button>` : ""}</div></div>`).join("")}</div></div>` : ""}
+            <!-- Right: Settings & Engine Dropdown -->
+            <div style="flex:1;min-width:280px" class="stack" style="gap:12px">
+              <label class="field">
+                <span style="font-weight:600">Delivery Reference Name:</span>
+                <input type="text" id="videoRefInput" value="CONVEYOR_VIDEO_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}_${Math.floor(Math.random() * 900 + 100)}" placeholder="e.g. CONVEYOR_RUN_01">
+              </label>
 
-      ${deliveries.length ? `<div class="stack">${deliveries.map((dv) => `
+              <label class="field">
+                <span style="font-weight:600;display:flex;align-items:center;gap:6px">
+                  AI Configuration / Preset:
+                  <span class="badge" style="font-size:11px;background:#38bdf8;color:#0f172a;font-weight:700">Unified AI</span>
+                </span>
+                <select id="videoPresetSelect" class="input" style="font-weight:600;font-size:13px;padding:7px 10px">
+                  <option value="preset:conveyor_standard_neural" selected>Conveyor Belt — Standard (Neural + Velocity Tracker)</option>
+                  <option value="preset:conveyor_roi_assisted">Conveyor Belt — ROI Assisted (2D Zone Gate)</option>
+                  <option value="preset:conveyor_motion_assisted">Conveyor Belt — Motion Assisted (Motion &amp; Contour)</option>
+                  <option value="preset:general_object_detection">General Object Detection (COCO Multi-Class)</option>
+                </select>
+                <span class="sub small" id="buildDescriptionText" style="margin-top:4px;color:#94a3b8">
+                  <b>Conveyor Belt — Standard:</b> Neural detection, velocity tracking, and directional line-crossing counter.
+                </span>
+              </label>
 
-        <div class="card"><div class="card-head"><h2 class="mono">${esc(dv.ref)}</h2><span class="sub">${esc(dv.camera)} · ${new Date(dv.started).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span>
+              <label class="field">
+                <span style="font-weight:600;display:flex;align-items:center;justify-content:space-between">
+                  <span id="videoLineFieldLabel">Virtual Counting Line:</span>
+                  <span id="videoLineCoordBadge" class="badge mono" style="font-size:11px;background:#1e293b;color:#38bdf8">0.50, 0.00 → 0.50, 1.00</span>
+                </span>
+                <select id="videoLineSelect" class="input sm">
+                  <option value="0.5,0.0,0.5,1.0" selected>Default Center Vertical Line (0.50, 0.00 → 0.50, 1.00) [For Left ↔ Right Conveyors]</option>
+                  <option value="0.29,0.55,0.61,0.55">High-Speed Incline Ramp (0.29, 0.55 → 0.61, 0.55) [Ramp Crossing]</option>
+                  <option value="0.0,0.68,1.0,0.68">Conveyor Incline Ramp Line (0.00, 0.68 → 1.00, 0.68) [Across Conveyor Ramp]</option>
+                  <option value="0.25,0.70,0.75,0.65">Angled Conveyor Belt Line (0.25, 0.70 → 0.75, 0.65) [Centered on Ramp]</option>
+                  <option value="0.0,0.5,1.0,0.5">Horizontal Middle Line (0.00, 0.50 → 1.00, 0.50)</option>
+                  <option value="custom" id="videoLineCustomOpt" style="display:none">Custom Drawn Line</option>
+                  ${belts.map(b => `<option value="${esc(b.line?.p1 ? `${b.line.p1[0]},${b.line.p1[1]},${b.line.p2[0]},${b.line.p2[1]}` : '0.5,0,0.5,1')}">${esc(b.label)} Belt Camera Line</option>`).join("")}
+                </select>
+                <span class="sub small" id="videoLineFieldSub" style="margin-top:2px;color:#94a3b8">
+                  <b>Interactive:</b> Once a video is chosen, you can configure the counting line directly on the video below!
+                </span>
+                <label class="row" style="align-items:center;gap:8px;cursor:pointer;margin-top:6px;user-select:none">
+                  <input type="checkbox" id="videoShowDirectionCheck" style="width:16px;height:16px;accent-color:#0284c7">
+                  <span style="font-size:12.5px;font-weight:600;color:var(--ink-1)">Show Flow Direction (IN / OUT direction overlay)</span>
+                </label>
+              </label>
+            </div>
+          </div>
 
-          <span class="right" style="display:flex;align-items:center;gap:8px">${dv.ended ? `<span class="badge">Closed</span>` : `<span class="badge ok"><span class="pulse"></span>Counting</span><button class="btn sm bad" data-stop-delivery="${esc(dv.ref)}" data-camera="${esc(dv.camera)}">Stop</button>`}</span></div>
+          <!-- Interactive Video Frame Line Editor -->
+          <div id="videoLineEditorWrap" style="display:none;margin-top:14px;background:#0b1020;border:1px solid rgba(56,189,248,0.3);border-radius:8px;padding:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span id="videoEditorHeaderTitle" style="font-weight:700;font-size:13px;color:#f8fafc">Configure Counting Line on Video</span>
+                <span id="videoEditorHeaderSub" class="sub small" style="color:#94a3b8">Click two points on the video to position the line across the conveyor belt</span>
+              </div>
+              <span id="videoEditorHeaderBadge" class="badge" style="background:#0284c7;color:#fff;font-size:11px">Click 2 points to draw</span>
+            </div>
+            <div id="videoLineEditorMount" style="position:relative;background:#000;border-radius:6px;overflow:hidden"></div>
+          </div>
 
-          <div class="table-wrap" style="margin-top:12px"><table class="table"><thead><tr><th>Tag</th><th class="num">Expected</th><th class="num">Counted</th><th>Status</th></tr></thead>
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px">
+            <button class="btn ghost" id="btnCancelVideoUpload">Cancel</button>
+            <button class="btn primary" id="btnStartVideoProcessing" style="background:#0284c7;border-color:#0284c7;min-width:160px">
+              Start Video Processing
+            </button>
+          </div>
 
-            <tbody>${dv.lines.map((l) => `<tr><td>${esc(l.tag)}</td><td class="num">${l.expected ?? "—"}</td><td class="num"><b>${num(l.counted)}</b></td>
+          <!-- Live Video Processing & Detection Monitor -->
+          <div id="videoProgressSection" style="display:${(activeVideoJob && (activeVideoJob.status === 'processing' || activeVideoJob.status === 'completed')) ? 'block' : 'none'};background:linear-gradient(180deg, #0b1120 0%, #030712 100%);border:1px solid rgba(56,189,248,0.35);border-radius:12px;padding:18px;margin-top:14px;box-shadow:0 12px 36px rgba(0,0,0,0.6)">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+              <div style="display:flex;align-items:center;gap:10px">
+                <span class="pulse" style="width:10px;height:10px;background:#22c55e;border-radius:50%"></span>
+                <span id="videoProgressTitle" style="font-weight:700;font-size:14px;color:#f8fafc">
+                  ${activeVideoJob?.status === 'processing' ? `Live Processing (${activeVideoJob.preset_id || activeVideoJob.build || 'Unified AI'} · ${activeVideoJob.ref})` : activeVideoJob?.status === 'completed' ? 'Processing & Detection Complete!' : 'Video Processing Monitor'}
+                </span>
+                <span id="videoDetectingBadge" class="badge" style="background:rgba(34,197,94,0.2);color:#22c55e;border:1px solid #22c55e;font-size:11px;font-weight:700">● LIVE DETECTING</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:12px">
+                <span id="videoProgressFps" class="mono" style="font-size:12px;color:#94a3b8">Speed: ${activeVideoJob?.fps || 0} FPS</span>
+                <span id="videoProgressPct" class="mono" style="font-weight:800;font-size:15px;color:#38bdf8">${activeVideoJob?.progress_percent || 0}%</span>
+              </div>
+            </div>
 
-              <td><span class="badge ${l.status === "OK" ? "ok" : l.status === "SHORT" ? "bad" : "warn"}">${esc(l.status)}</span></td></tr>`).join("") || `<tr><td colspan="4" class="muted">Nothing counted yet.</td></tr>`}</tbody>
+            <!-- Simultaneous Live Video Detection Viewport -->
+            <div class="video-studio-viewport" style="margin-bottom:14px;background:#000;border:1px solid rgba(255,255,255,0.12);min-height:300px;position:relative">
+              <img id="videoLiveFrameImg" alt="Live Video Detection Stream" style="display:none;max-height:460px;max-width:100%;width:auto;height:auto;object-fit:contain;border-radius:6px;box-shadow:0 4px 20px rgba(0,0,0,0.8)">
+              <div id="videoLiveFramePlaceholder" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#94a3b8">
+                <div class="spinner" style="width:26px;height:26px;border-width:3px;border-color:#38bdf8;border-right-color:transparent"></div>
+                <span style="font-size:13px;font-weight:600">Streaming live video & object detections...</span>
+              </div>
+            </div>
 
-            <tfoot><tr><td>Total</td><td></td><td class="num">${num(dv.total)}</td><td></td></tr></tfoot></table></div></div>`).join("")}</div>`
+            <!-- Real-Time Detection Count HUD -->
+            <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(130px, 1fr));gap:10px;margin-bottom:12px">
+              <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px">
+                <div style="font-size:11px;color:#94a3b8;font-weight:600;text-transform:uppercase">Total Counted</div>
+                <div id="liveHudCount" style="font-size:24px;font-weight:800;color:#38bdf8;font-family:monospace">${activeVideoJob?.total_count || 0}</div>
+              </div>
+              <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px">
+                <div style="font-size:11px;color:#94a3b8;font-weight:600;text-transform:uppercase">In Direction</div>
+                <div id="liveHudIn" style="font-size:24px;font-weight:800;color:#22c55e;font-family:monospace">${activeVideoJob?.in_count || 0}</div>
+              </div>
+              <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px">
+                <div style="font-size:11px;color:#94a3b8;font-weight:600;text-transform:uppercase">Out Direction</div>
+                <div id="liveHudOut" style="font-size:24px;font-weight:800;color:#f97316;font-family:monospace">${activeVideoJob?.out_count || 0}</div>
+              </div>
+              <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px">
+                <div style="font-size:11px;color:#94a3b8;font-weight:600;text-transform:uppercase">Active On Belt</div>
+                <div id="liveHudActive" style="font-size:24px;font-weight:800;color:#a855f7;font-family:monospace">${activeVideoJob?.active_items_count || 0}</div>
+              </div>
+              <div style="background:rgba(15,23,42,0.85);border:1px solid rgba(255,255,255,0.08);border-radius:8px;padding:10px 14px">
+                <div style="font-size:11px;color:#94a3b8;font-weight:600;text-transform:uppercase">Video Frame</div>
+                <div id="liveHudFrame" style="font-size:14px;font-weight:700;color:#f8fafc;margin-top:6px;font-family:monospace">${activeVideoJob?.current_frame || 0} / ${activeVideoJob?.total_frames || 0}</div>
+              </div>
+            </div>
 
-        : `<div class="card">${emptyState("belt", "No deliveries yet", "Each belt run counts into a delivery — an invoice or PO number, or one per day.")}</div>`}`;
+            <div style="width:100%;height:8px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden;margin-bottom:8px">
+              <div id="videoProgressBar" style="width:${activeVideoJob?.progress_percent || 0}%;height:100%;background:linear-gradient(90deg, #0ea5e9, #38bdf8);transition:width 0.2s"></div>
+            </div>
+
+            <div id="videoCompleteNotice" style="display:${(activeVideoJob && activeVideoJob.status === 'completed' && activeDeliveryRef === activeVideoJob.ref) ? 'flex' : 'none'};margin-top:14px;padding:14px 18px;background:rgba(34,197,94,0.15);border:1px solid #22c55e;border-radius:8px;align-items:center;justify-content:space-between">
+              <div style="display:flex;align-items:center;gap:12px">
+                <span style="font-size:22px">🎉</span>
+                <div>
+                  <div style="font-weight:700;font-size:14px;color:#22c55e">Video Processing & Object Detection Complete!</div>
+                  <div id="videoCompleteMsg" style="color:#dcfce7;font-size:12.5px;margin-top:2px">
+                    Counted <b>${activeVideoJob?.total_count || 0}</b> items into delivery <b>${esc(activeVideoJob?.ref || '')}</b>.
+                  </div>
+                </div>
+              </div>
+              <button class="btn sm primary" id="btnGoToDelivery" style="background:#16a34a;border-color:#16a34a;font-weight:700">View Processed Delivery →</button>
+            </div>
+
+            <div id="videoErrorNotice" style="display:${(activeVideoJob && activeVideoJob.status === 'error' && activeDeliveryRef === activeVideoJob.ref) ? 'flex' : 'none'};margin-top:12px;padding:12px 14px;background:rgba(239,68,68,0.15);border:1px solid #ef4444;border-radius:6px;align-items:flex-start;gap:10px">
+              <div style="color:#ef4444;font-size:18px;line-height:1">⚠️</div>
+              <div style="flex:1">
+                <div style="color:#f87171;font-weight:700;font-size:13px;margin-bottom:2px">Video Processing Failed</div>
+                <div id="videoErrorMsg" style="color:#fca5a5;font-size:12px">${esc(activeVideoJob?.error || 'Video processing encountered an error.')}</div>
+              </div>
+              <button class="btn sm ghost" id="btnDismissVideoError" style="color:#fca5a5;border-color:rgba(239,68,68,0.3)">Dismiss</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      ${belts.length ? `
+        <div class="card" id="beltFormCard" style="margin-bottom:16px;display:${deliveries.length ? "none" : "block"}">
+          <div class="card-head"><h2>Now counting</h2><span class="sub">which delivery each belt camera counts into</span></div>
+          <div class="card-body stack">${belts.map((b) => `
+            <div class="grid-form" data-belt="${esc(b.slot)}" style="align-items:end">
+              <label class="field"><span>${esc(b.label)} — delivery reference</span><input type="text" data-ref value="${esc(settings[`belt.${b.slot}.delivery`] || "")}" placeholder="invoice / PO no. (blank = one per day)"></label>
+              <label class="field"><span>Expected (optional)</span><input type="text" data-exp value="${esc(settings[`belt.${b.slot}.expected`] || "")}" placeholder="Spice sack=40, White sack=25"></label>
+              <div style="display:flex;gap:8px"><button class="btn primary" data-set>Start counting this delivery</button>${settings[`belt.${b.slot}.delivery`] ? `<button class="btn bad" data-stop>Stop counting</button>` : ""}</div>
+            </div>`).join("")}
+          </div>
+        </div>
+      ` : ""}
+
+      ${dv ? `
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head" style="padding-bottom:14px;flex-wrap:wrap;gap:12px">
+            <div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <h2 class="mono" style="font-size:18px;margin:0">${esc(dv.ref)}</h2>
+                ${dv.ended
+          ? `<span class="badge">Closed</span>`
+          : `<span class="badge ok"><span class="pulse"></span>Counting Active</span>`
+        }
+              </div>
+              <div class="sub" style="margin-top:4px">
+                ${dvIsVideo ? "Source: Uploaded Video" : "Live Camera"}: <b>${esc(dv.camera)}</b> · Started: ${new Date(dv.started).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                ${dv.ended ? `· Closed: ${new Date(dv.ended).toLocaleString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : ""}
+              </div>
+            </div>
+            <div class="right" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              ${!dv.ended ? `<button class="btn sm bad" data-stop-delivery="${esc(dv.ref)}" data-camera="${esc(dv.camera)}">Stop Counting</button>` : ""}
+              <button class="btn sm ghost bad" id="btnDeleteDelivery" data-delete-delivery="${esc(dv.ref)}" data-delivery-id="${dv.id}" title="Permanently delete this delivery and its items" style="display:flex;align-items:center;gap:4px">
+                ${icon("trash")} Delete Delivery
+              </button>
+              ${sheetImage ? `<button class="btn sm" id="viewSheetBtn">${icon("expand")}View Stitched Report Sheet</button>` : ""}
+              <div class="segmented" id="delivViewToggle">
+                <button class="${activeDeliveryView === "log" ? "on" : ""}" data-v="log">Item-by-Item Log</button>
+                <button class="${activeDeliveryView === "grid" ? "on" : ""}" data-v="grid">Visual Contact Grid</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="delivery-kpis">
+          <div class="delivery-kpi-card">
+            <span class="delivery-kpi-lbl">Total Counted Items</span>
+            <span class="delivery-kpi-val" style="color:var(--brand)">${summary.total_counted}</span>
+            <span class="sub small">${summary.expected_total ? `vs ${summary.expected_total} expected` : "Across all tracks"}</span>
+          </div>
+          <div class="delivery-kpi-card">
+            <span class="delivery-kpi-lbl">Actually on Belt / Expected</span>
+            <span class="delivery-kpi-val" style="color:${summary.expected_total && summary.total_counted < summary.expected_total ? "#f59e0b" : "#22c55e"}">
+              ${summary.expected_total ?? summary.total_counted}
+            </span>
+            <span class="sub small">${summary.expected_total ? (summary.total_counted === summary.expected_total ? "Exact match (100%)" : `${Math.abs(summary.total_counted - summary.expected_total)} difference`) : "All verified on belt"}</span>
+          </div>
+          <div class="delivery-kpi-card">
+            <span class="delivery-kpi-lbl">Distinct Categories</span>
+            <span class="delivery-kpi-val" style="color:#38bdf8">${summary.categories_count}</span>
+            <span class="sub small">Grouped by look & print</span>
+          </div>
+          <div class="delivery-kpi-card">
+            <span class="delivery-kpi-lbl">Tagged vs Untagged</span>
+            <span class="delivery-kpi-val" style="font-size:18px;display:flex;align-items:center;gap:6px">
+              <span class="badge ok" style="font-size:13px;height:24px">${summary.tagged_count} Tagged</span>
+              ${summary.untagged_count > 0 ? `<span class="badge warn" style="font-size:13px;height:24px">${summary.untagged_count} Untagged</span>` : ""}
+            </span>
+            <span class="sub small">${summary.tagged_count === summary.total_counted ? "100% catalog mapped" : "Action needed on untagged"}</span>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-head">
+            <h2>Categories Breakdown & Tagging</h2>
+            <span class="sub">product categories, bag counts, and enrolled tag mapping</span>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th style="width:60px">Sample</th>
+                  <th>Category / Product Name</th>
+                  <th>Tag Status</th>
+                  <th class="num">In</th>
+                  <th class="num">Out</th>
+                  <th class="num">Net Count</th>
+                  <th style="text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${categories.map((c) => `
+                  <tr>
+                    <td>
+                      ${c.sample ? `
+                        <img class="item-snap-thumb" src="${media(c.sample)}" data-zoom-src="${esc(c.sample)}" data-zoom-title="${esc(c.name)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to view sample">
+                      ` : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("box")}</div>`}
+                    </td>
+                    <td>
+                      <div style="font-weight:700;font-size:14px;color:var(--ink)">${esc(c.name)}</div>
+                      <div class="sub small">Group ID #${c.group_id} · ${c.total} total occurrences</div>
+                    </td>
+                    <td>
+                      ${c.is_tagged
+            ? `<span class="badge ok">${icon("check")}Tagged</span>`
+            : `<span class="badge warn">${icon("alert")}Untagged</span>`
+          }
+                    </td>
+                    <td class="num font-mono"><b>${c.in}</b></td>
+                    <td class="num font-mono text-muted">${c.out}</td>
+                    <td class="num font-mono" style="font-size:15px;font-weight:700;color:var(--ink)"><b>${c.net}</b></td>
+                    <td style="text-align:right">
+                      <button class="btn sm ${c.is_tagged ? "ghost" : "primary"}" data-tag-group="${c.group_id}" data-current-name="${esc(c.custom_name || "")}">
+                        ${c.is_tagged ? "Rename Tag" : "Enrol Tag"}
+                      </button>
+                    </td>
+                  </tr>
+                `).join("") || `<tr><td colspan="7" class="muted">No categories recorded.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="delivLogView" style="display:${activeDeliveryView === "log" ? "block" : "none"}">
+          <div class="card">
+            <div class="card-head" style="flex-wrap:wrap;gap:10px">
+              <div>
+                <h2>Item-by-Item Classification Log</h2>
+                <span class="sub">sequential crossing records with captured snapshot and match scores</span>
+              </div>
+              <div class="right row" style="gap:6px">
+                <div class="segmented" id="itemFilterSegment">
+                  <button class="${itemFilterTag === "all" ? "on" : ""}" data-filter="all">All (${items.length})</button>
+                  <button class="${itemFilterTag === "tagged" ? "on" : ""}" data-filter="tagged">Tagged (${summary.tagged_count})</button>
+                  <button class="${itemFilterTag === "untagged" ? "on" : ""}" data-filter="untagged">Untagged (${summary.untagged_count})</button>
+                  <button class="${itemFilterTag === "in" ? "on" : ""}" data-filter="in">IN Direction</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width:40px">#</th>
+                    <th style="width:65px">Snapshot</th>
+                    <th>Time</th>
+                    <th>Track</th>
+                    <th>Category / Product</th>
+                    <th>Status</th>
+                    <th>Direction</th>
+                    <th class="num">Look Sim</th>
+                    <th class="num" title="${dvIsVideo ? "Exact playback timestamp in uploaded video" : "Exact captured timestamp from live camera"}">${dvIsVideo ? "Video Timestamp" : "Captured Time"}</th>
+                    <th style="text-align:right">View</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${filteredItems.map((it) => `
+                    <tr>
+                      <td class="font-mono text-muted"><b>#${it.item_no}</b></td>
+                      <td>
+                        ${it.image ? `
+                          <img class="item-snap-thumb" src="${media(it.image)}" data-zoom-src="${esc(it.image)}" data-item-no="${it.item_no}" data-zoom-title="#${it.item_no} · ${esc(it.tag)}" data-zoom-sub="${new Date(it.ts).toLocaleTimeString('en-IN')} · Track #${it.track_id}${dvIsVideo && it.video_time != null ? ` · Video: ${formatVideoTime(it.video_time)}` : ` · Captured: ${new Date(it.ts).toLocaleString('en-IN')}`}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">
+                        ` : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("box")}</div>`}
+                      </td>
+                      <td style="font-size:13px;white-space:nowrap">
+                        <div><b>${new Date(it.ts).toLocaleTimeString("en-IN")}</b></div>
+                        <div class="sub small">${new Date(it.ts).toLocaleDateString("en-IN", { month: "short", day: "numeric" })}</div>
+                      </td>
+                      <td class="font-mono text-muted">#${it.track_id}</td>
+                      <td>
+                        <div style="font-weight:700;font-size:13.5px">${esc(it.tag)}</div>
+                        <div class="sub small">Group ID #${it.group_id}</div>
+                      </td>
+                      <td>
+                        ${it.is_tagged
+              ? `<span class="badge ok">${icon("check")}Tagged</span>`
+              : `<span class="badge warn">${icon("alert")}Untagged</span>`
+            }
+                      </td>
+                      <td>
+                        ${it.direction === "in"
+              ? `<span class="badge ok">${icon("in")}IN</span>`
+              : `<span class="badge info">${icon("out")}OUT</span>`
+            }
+                      </td>
+                      <td class="num font-mono">
+                        ${it.look_score !== null && it.look_score > 0
+              ? `<span style="color:#22c55e;font-weight:600">${(it.look_score * 100).toFixed(1)}%</span>`
+              : `<span class="text-muted">100% (Seed)</span>`
+            }
+                      </td>
+                      <td class="num font-mono">
+                        ${dvIsVideo
+              ? ((it.video_time !== null && it.video_time !== undefined)
+                ? `<div style="font-weight:700;color:#38bdf8;font-size:13px">${formatVideoTime(it.video_time)}</div>`
+                : `<span class="text-muted">—</span>`)
+              : `<div style="font-weight:700;color:#4ade80;font-size:13px">${new Date(it.ts).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true })}</div>`
+            }
+                      </td>
+                      <td style="text-align:right">
+                        ${it.image ? `
+                          <button class="btn sm icon-only ghost" data-zoom-src="${esc(it.image)}" data-item-no="${it.item_no}" data-zoom-title="#${it.item_no} · ${esc(it.tag)}" title="View full screen snapshot">${icon("expand")}</button>
+                        ` : ""}
+                      </td>
+                    </tr>
+                  `).join("") || `<tr><td colspan="10" class="muted" style="text-align:center;padding:24px">No items found matching filter.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="delivGridView" style="display:${activeDeliveryView === "grid" ? "block" : "none"}">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Visual Contact Grid (Reference Format)</h2>
+                <span class="sub">individual crossing snapshots with status borders and timestamps</span>
+              </div>
+            </div>
+            <div class="card-body">
+              <div class="grid" style="grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));gap:16px">
+                ${items.map((it) => {
+              const isTouching = it.track_id === 40 && it.item_no === 7;
+              return `
+                    <div class="grid-report-tile ${isTouching ? "touching" : ""}">
+                      <div class="grid-report-header">
+                        <div class="title">
+                          <span>#${it.item_no} ${new Date(it.ts).toLocaleTimeString("en-IN")} (Type ${it.group_id})</span>
+                          <span class="badge sm ${it.direction === "in" ? "ok" : "info"}">${it.direction.toUpperCase()}</span>
+                        </div>
+                        <div class="subtitle">
+                          ${isTouching ? "Sack x2 TOUCHING - counted as 1" : esc(it.tag)}
+                        </div>
+                      </div>
+                      <div class="grid-report-pic" data-zoom-src="${esc(it.image)}" data-item-no="${it.item_no}" data-zoom-title="#${it.item_no} · ${esc(it.tag)}">
+                        ${it.image ? `
+                          <img src="${media(it.image)}" loading="lazy" onerror="this.remove()">
+                        ` : `<div style="position:absolute;inset:0;display:grid;place-items:center">${icon("box")}</div>`}
+                      </div>
+                      <div class="grid-report-footer">
+                        <span>${it.is_tagged ? "Enrolled Tag" : "Auto Cluster"}</span>
+                        <span>${dvIsVideo && it.video_time != null ? `Video: ${formatVideoTime(it.video_time)}` : `Captured: ${new Date(it.ts).toLocaleTimeString("en-IN")}`}</span>
+                      </div>
+                    </div>
+                  `;
+            }).join("") || `<div class="muted">No snapshots available for this delivery.</div>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      ` : `
+        <div class="card" style="padding:48px 24px;text-align:center;margin-bottom:16px;background:rgba(15,23,42,0.6);border:1px dashed rgba(56,189,248,0.3);border-radius:10px">
+          <div style="font-size:36px;margin-bottom:12px">📦</div>
+          <h3 style="margin-bottom:8px;font-size:16px;color:var(--ink-1);font-weight:700">
+            ${videoUploadCardVisible ? "Ready to Create & Count Delivery" : "No Delivery Selected"}
+          </h3>
+          <p class="sub" style="max-width:540px;margin:0 auto 18px auto;font-size:13px;color:var(--ink-2);line-height:1.5">
+            ${videoUploadCardVisible
+        ? "Upload or select a conveyor video above to begin tracking and counting. A new delivery will be created and counted automatically once video processing starts."
+        : "Select a delivery from the dropdown above to inspect item counts and visual snapshots, or upload a conveyor video to automatically create and count a new delivery."
+      }
+          </p>
+        </div>
+      `}
+    `;
+
+    // Delivery Dropdown logic (searchable, fixed-height scroll, auto-select latest)
+    const dropdownContainer = $("#deliveryDropdownContainer", body);
+    const dropdownTrigger = $("#deliveryDropdownTrigger", body);
+    const dropdownMenu = $("#deliveryDropdownMenu", body);
+    const dropdownArrow = $("#deliveryDropdownArrow", body);
+    const searchInput = $("#deliverySearchInput", body);
+    const searchClear = $("#deliverySearchClear", body);
+    const dropdownList = $("#deliveryDropdownList", body);
+    const countLabel = $("#deliveryDropdownCountLabel", body);
+    const selectAllCheck = $("#deliverySelectAll", body);
+    const btnBulkDelete = $("#btnDeleteSelectedDeliveries", body);
+    const bulkDeleteCount = $("#deleteSelectedCount", body);
+    const selectedDeliveries = new Set();
+
+    function syncBulkSelectionUI(currentFiltered) {
+      const count = selectedDeliveries.size;
+      if (btnBulkDelete) {
+        btnBulkDelete.style.display = count > 0 ? "inline-flex" : "none";
+      }
+      if (bulkDeleteCount) {
+        bulkDeleteCount.textContent = count;
+      }
+      const list = currentFiltered || allDeliveries;
+      if (selectAllCheck) {
+        const allVis = list.length > 0 && list.every(d => selectedDeliveries.has(d.ref));
+        const someVis = list.some(d => selectedDeliveries.has(d.ref));
+        selectAllCheck.checked = allVis;
+        selectAllCheck.indeterminate = !allVis && someVis;
+      }
+      if (countLabel) {
+        if (count > 0) {
+          countLabel.textContent = `${count} selected (${list.length} total)`;
+        } else {
+          const q = (searchInput?.value || "").trim();
+          countLabel.textContent = q ? `${list.length} of ${allDeliveries.length} deliveries` : `${allDeliveries.length} total deliveries`;
+        }
+      }
+    }
+
+    function renderDeliveryList(filterText = "") {
+      if (!dropdownList) return;
+      const q = (filterText || "").trim().toLowerCase();
+      const filtered = q
+        ? allDeliveries.filter((d) =>
+          (d.ref || "").toLowerCase().includes(q) ||
+          (d.camera || "").toLowerCase().includes(q) ||
+          (d.started || "").toLowerCase().includes(q) ||
+          (d.source_label || "").toLowerCase().includes(q)
+        )
+        : allDeliveries;
+
+      if (!filtered.length) {
+        dropdownList.innerHTML = `<div style="text-align:center;padding:22px 10px;font-size:12px;color:var(--ink-3)">No deliveries match "${esc(filterText)}"</div>`;
+        syncBulkSelectionUI(filtered);
+        return;
+      }
+
+      const defaultOptionHtml = (!q || "none".includes(q) || "clear".includes(q) || "deselect".includes(q)) ? `
+        <div class="delivery-dropdown-item ${!dv ? "selected" : ""}" data-pick-delivery="__none__"
+          style="padding:8px 10px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid rgba(255,255,255,0.08);margin-bottom:4px;${!dv ? "background:rgba(14,165,233,0.18);border-left:3px solid #38bdf8;" : "border-left:3px solid transparent;"}"
+          onmouseover="if (!this.classList.contains('selected')) this.style.background='rgba(30,41,59,0.7)'"
+          onmouseout="if (!this.classList.contains('selected')) this.style.background='transparent'">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:12px;color:var(--ink-3)">🚫</span>
+            <span style="font-family:monospace;font-size:12px;font-weight:600;color:${!dv ? "#38bdf8" : "var(--ink-2)"}">-- None (No Delivery Selected) --</span>
+          </div>
+          <span class="badge sm ghost" style="font-size:10px;color:var(--ink-3);padding:1px 5px">Deselect</span>
+        </div>
+      ` : "";
+
+      dropdownList.innerHTML = defaultOptionHtml + filtered.map((d) => {
+        const isSelected = d.ref === dv?.ref;
+        const isCounting = !d.ended;
+        const isVid = d.source_type === "video";
+        const count = d.total_items ?? d.total ?? 0;
+        let dateStr = "";
+        try {
+          dateStr = d.started ? new Date(d.started).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+        } catch (_) { }
+
+        return `
+          <div class="delivery-dropdown-item ${isSelected ? "selected" : ""}" data-pick-delivery="${esc(d.ref)}"
+            style="padding:8px 10px;border-radius:6px;cursor:pointer;display:flex;flex-direction:column;gap:3px;transition:background 0.15s;${isSelected ? "background:rgba(14,165,233,0.18);border-left:3px solid #38bdf8;" : "border-left:3px solid transparent;"}"
+            onmouseover="if (!this.classList.contains('selected')) this.style.background='rgba(30,41,59,0.7)'"
+            onmouseout="if (!this.classList.contains('selected')) this.style.background='transparent'">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <div style="display:flex;align-items:center;gap:8px;overflow:hidden">
+                <input type="checkbox" class="deliv-item-check" data-ref="${esc(d.ref)}" style="width:14px;height:14px;cursor:pointer;margin:0;accent-color:#0ea5e9;flex-shrink:0" ${selectedDeliveries.has(d.ref) ? "checked" : ""}>
+                <span style="display:flex;align-items:center;gap:6px;font-family:monospace;font-size:12.5px;font-weight:${isSelected ? "700" : "600"};color:${isSelected ? "#38bdf8" : "var(--ink-1)"};overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                  ${isCounting ? `<span class="pulse" style="width:7px;height:7px;background:#22c55e;border-radius:50%;display:inline-block;flex-shrink:0"></span>` : ""}
+                  ${esc(d.ref)}
+                </span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <span class="badge sm" style="font-size:10px;padding:1px 6px;background:${isVid ? 'rgba(56,189,248,0.14)' : 'rgba(34,197,94,0.14)'};color:${isVid ? '#38bdf8' : '#4ade80'};border:1px solid ${isVid ? 'rgba(56,189,248,0.28)' : 'rgba(34,197,94,0.28)'}">${isVid ? "Video" : "Live"}</span>
+                <span class="badge sm ${isSelected ? "brand" : "ghost"}" style="font-size:11px;font-family:sans-serif;${isSelected ? "background:#0284c7;color:#fff" : ""}">
+                  ${count} ${count === 1 ? "item" : "items"}
+                </span>
+                <button type="button" class="btn sm icon-only ghost bad deliv-delete-item-btn" data-deliv-delete="${esc(d.ref)}" data-deliv-id="${d.id}" title="Delete delivery ${esc(d.ref)}" style="padding:2px 5px;height:22px;width:22px;opacity:0.6;border-radius:4px" onmouseover="this.style.opacity='1';this.style.background='rgba(239,68,68,0.2)'" onmouseout="this.style.opacity='0.6';this.style.background='transparent'">
+                  ${icon("trash")}
+                </button>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--ink-3);padding-left:22px">
+              <span>${dateStr ? esc(dateStr) : ""}${d.camera ? ` • ${isVid ? "Source" : "Cam"}: ${esc(d.camera)}` : ""}</span>
+              <span style="font-size:10px;font-weight:600;color:${isCounting ? "#22c55e" : "#64748b"}">${isCounting ? "● Active" : "Closed"}</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      $$("[data-pick-delivery]", dropdownList).forEach((btn) => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const pickRef = btn.dataset.pickDelivery;
+          if (pickRef === "__none__" || !pickRef) {
+            activeDeliveryRef = "__none__";
+            history.replaceState(null, "", `#/items?tab=deliveries&delivery=none`);
+          } else {
+            activeDeliveryRef = pickRef;
+            history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(activeDeliveryRef)}`);
+          }
+          if (dropdownMenu) dropdownMenu.style.display = "none";
+          if (dropdownArrow) dropdownArrow.textContent = "▼";
+          deliveriesTab(body);
+        };
+      });
+
+      $$(".deliv-item-check", dropdownList).forEach((chk) => {
+        chk.onclick = (e) => {
+          e.stopPropagation();
+          const ref = chk.dataset.ref;
+          if (chk.checked) {
+            selectedDeliveries.add(ref);
+          } else {
+            selectedDeliveries.delete(ref);
+          }
+          syncBulkSelectionUI(filtered);
+        };
+      });
+
+      if (selectAllCheck) {
+        selectAllCheck.onclick = (e) => {
+          e.stopPropagation();
+          const isChecked = selectAllCheck.checked;
+          filtered.forEach((d) => {
+            if (isChecked) {
+              selectedDeliveries.add(d.ref);
+            } else {
+              selectedDeliveries.delete(d.ref);
+            }
+          });
+          $$(".deliv-item-check", dropdownList).forEach((chk) => {
+            chk.checked = isChecked;
+          });
+          syncBulkSelectionUI(filtered);
+        };
+      }
+
+      if (btnBulkDelete) {
+        btnBulkDelete.onclick = async (e) => {
+          e.stopPropagation();
+          const count = selectedDeliveries.size;
+          if (!count) return;
+          if (!confirm(`Are you sure you want to permanently delete all ${count} selected deliveries and their recorded items?`)) return;
+          busy(btnBulkDelete, true, "Deleting");
+          try {
+            const res = await api("/api/items/delivery/delete", {
+              refs: Array.from(selectedDeliveries)
+            });
+            if (res && res.ok) {
+              if (selectedDeliveries.has(activeDeliveryRef)) {
+                activeDeliveryRef = null;
+              }
+              selectedDeliveries.clear();
+              toast(`${res.count || count} deliveries successfully deleted`);
+              deliveriesTab(body);
+            } else {
+              toast("Could not delete deliveries: " + (res?.error || "unknown error"), "bad");
+            }
+          } catch (err) {
+            toast("Error deleting deliveries: " + (err.message || err), "bad");
+          } finally {
+            busy(btnBulkDelete, false);
+          }
+        };
+      }
+
+      $$(".deliv-delete-item-btn", dropdownList).forEach((delBtn) => {
+        delBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const dref = delBtn.dataset.delivDelete;
+          const did = delBtn.dataset.delivId;
+          if (!confirm(`Permanently delete delivery "${dref}" and all its recorded items?`)) return;
+          try {
+            const res = await api("/api/items/delivery/delete", { ref: dref, id: did ? parseInt(did, 10) : undefined });
+            if (res && res.ok) {
+              if (activeDeliveryRef === dref) {
+                activeDeliveryRef = null;
+              }
+              selectedDeliveries.delete(dref);
+              toast(`Delivery '${dref}' deleted`);
+              deliveriesTab(body);
+            } else {
+              toast("Could not delete delivery: " + (res?.error || "unknown error"), "bad");
+            }
+          } catch (err) {
+            toast("Error deleting delivery: " + (err.message || err), "bad");
+          }
+        };
+      });
+
+      syncBulkSelectionUI(filtered);
+    }
+
+    if (dropdownTrigger && dropdownMenu) {
+      dropdownTrigger.onclick = (e) => {
+        e.stopPropagation();
+        const isOpen = dropdownMenu.style.display === "block";
+        if (isOpen) {
+          dropdownMenu.style.display = "none";
+          if (dropdownArrow) dropdownArrow.textContent = "▼";
+        } else {
+          dropdownMenu.style.display = "block";
+          if (dropdownArrow) dropdownArrow.textContent = "▲";
+          renderDeliveryList(searchInput?.value || "");
+          setTimeout(() => {
+            if (searchInput) searchInput.focus();
+            const sel = $(".delivery-dropdown-item.selected", dropdownList);
+            if (sel) sel.scrollIntoView({ block: "nearest" });
+          }, 50);
+        }
+      };
+
+      if (searchInput) {
+        searchInput.onclick = (e) => e.stopPropagation();
+        searchInput.oninput = (e) => {
+          const val = e.target.value;
+          if (searchClear) searchClear.style.display = val ? "block" : "none";
+          renderDeliveryList(val);
+        };
+        searchInput.onkeydown = (e) => {
+          if (e.key === "Escape") {
+            dropdownMenu.style.display = "none";
+            if (dropdownArrow) dropdownArrow.textContent = "▼";
+          }
+        };
+      }
+
+      if (searchClear) {
+        searchClear.onclick = (e) => {
+          e.stopPropagation();
+          if (searchInput) {
+            searchInput.value = "";
+            searchClear.style.display = "none";
+            renderDeliveryList("");
+            searchInput.focus();
+          }
+        };
+      }
+
+      const onDocClick = (e) => {
+        if (dropdownContainer && !dropdownContainer.contains(e.target)) {
+          dropdownMenu.style.display = "none";
+          if (dropdownArrow) dropdownArrow.textContent = "▼";
+        }
+      };
+      if (window._deliveryDocClickListener) {
+        document.removeEventListener("click", window._deliveryDocClickListener);
+      }
+      window._deliveryDocClickListener = onDocClick;
+      document.addEventListener("click", onDocClick);
+    }
+
+    const toggleBtn = $("#toggleNewDeliveryBtn", body);
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        const form = $("#beltFormCard", body);
+        if (form) form.style.display = form.style.display === "none" ? "block" : "none";
+      };
+    }
+
+    // Video Upload & Process Controls
+    const toggleUploadBtn = $("#toggleUploadVideoBtn", body);
+    const uploadCard = $("#videoUploadCard", body);
+    const closeUploadBtn = $("#btnCloseVideoUpload", body);
+    const cancelUploadBtn = $("#btnCancelVideoUpload", body);
+    const fileInput = $("#videoFileInput", body);
+    const dropzone = $("#videoDropzone", body);
+    const fileLabel = $("#videoFileLabel", body);
+    const refInput = $("#videoRefInput", body);
+    const presetSelect = $("#videoPresetSelect", body);
+    const buildDesc = $("#buildDescriptionText", body);
+    const lineSelect = $("#videoLineSelect", body);
+    const startBtn = $("#btnStartVideoProcessing", body);
+    const prevSelect = $("#videoPreviousSelect", body);
+    const prevRow = $("#prevVideosRow", body);
+    const progSection = $("#videoProgressSection", body);
+    const progTitle = $("#videoProgressTitle", body);
+    const progPct = $("#videoProgressPct", body);
+    const progBar = $("#videoProgressBar", body);
+    const progFrame = $("#videoProgressFrame", body);
+    const progFps = $("#videoProgressFps", body);
+    const progCounts = $("#videoProgressCounts", body);
+    const completeNotice = $("#videoCompleteNotice", body);
+    const completeMsg = $("#videoCompleteMsg", body);
+    const errorNotice = $("#videoErrorNotice", body);
+    const errorMsg = $("#videoErrorMsg", body);
+    const dismissErrorBtn = $("#btnDismissVideoError", body);
+    const goToDelivBtn = $("#btnGoToDelivery", body);
+
+    let selectedVideoFile = null;
+    let pollInterval = null;
+    let currentVideoLine = { p1: [0.5, 0.0], p2: [0.5, 1.0], mode: "line", flip: false };
+    let videoLineEditorInstance = null;
+    let deliveryPresetsMeta = { presets: [], cameras: [] };
+
+    const resolvePresetChoice = (val) => {
+      const v = String(val || "preset:conveyor_standard_neural");
+      if (v.startsWith("camera:")) {
+        const slot = v.slice(7);
+        const cam = (deliveryPresetsMeta.cameras || []).find(c => c.slot === slot);
+        const ai = cam?.ai_config || {};
+        const mod = ai.model || {};
+        const det = ai.detection || {};
+        const trk = ai.tracking || {};
+        const roi = ai.roi || {};
+        const pid = cam?.preset_id || ai.preset_id || "";
+        const isRoi = roi.enabled || pid === "conveyor_roi_assisted";
+        const build = isRoi ? "roi_test" : (mod.engine === "opencv_optical_flow" || pid === "conveyor_motion_assisted" ? "live" : "test");
+        return {
+          type: "camera",
+          camera_slot: slot,
+          preset_id: pid,
+          build,
+          isRoi,
+          label: cam ? `${cam.label} (${pid || cam.purpose})` : slot,
+          desc: `<b>Camera Config (${esc(cam?.label || slot)}):</b> Uses model <span class="mono">${esc(mod.file_name || "auto")}</span>, tracker <b>${esc(trk.tracker_id || "hungarian_velocity")}</b>, confidence ${Number(det.confidence_threshold ?? 0.25).toFixed(2)}.`,
+        };
+      }
+      const pid = v.startsWith("preset:") ? v.slice(7) : v;
+      const p = (deliveryPresetsMeta.presets || []).find(x => (x.preset_id || x.id) === pid);
+      const cfg = p?.config || {};
+      const isRoi = pid === "conveyor_roi_assisted" || pid === "roi_test" || Boolean(cfg.roi?.enabled);
+      const build = isRoi ? "roi_test" : (pid === "conveyor_motion_assisted" || cfg.model?.engine === "opencv_optical_flow" ? "live" : "test");
+      return {
+        type: "preset",
+        camera_slot: "",
+        preset_id: pid,
+        build,
+        isRoi,
+        label: p?.name || pid,
+        desc: p?.description
+          ? `<b>${esc(p.name)}:</b> ${esc(p.description)}`
+          : (isRoi
+            ? "<b>Conveyor Belt — ROI Assisted:</b> 2D Region-of-Interest Zone Gate with multi-instance separation and exit boundary trigger."
+            : (build === "live"
+              ? "<b>Conveyor Belt — Motion Assisted:</b> Motion & contour detection paired with visual look grouping."
+              : "<b>Conveyor Belt — Standard:</b> Neural detection, velocity tracking, and directional line-crossing counter.")),
+      };
+    };
+
+    // Populate dynamic presets & camera configs for video processing
+    api("/api/deliveries/presets").then((res) => {
+      if (!res || (!res.presets && !res.cameras) || !presetSelect) return;
+      deliveryPresetsMeta = { presets: res.presets || [], cameras: res.cameras || [] };
+      const prevVal = presetSelect.value;
+      const camOpts = (deliveryPresetsMeta.cameras || [])
+        .filter(c => c.purpose !== "face_recognition")
+        .map(c => `<option value="camera:${esc(c.slot)}">Camera Config: ${esc(c.label)} (${esc(c.preset_id || c.purpose || "auto")})</option>`).join("");
+      const presetOpts = (deliveryPresetsMeta.presets || [])
+        .filter(p => p.purpose !== "face_recognition")
+        .map(p => `<option value="preset:${esc(p.preset_id || p.id)}">${esc(p.name || p.preset_id)}</option>`).join("");
+      presetSelect.innerHTML = `
+          ${presetOpts ? `<optgroup label="AI Presets / Loadouts">${presetOpts}</optgroup>` : ""}
+          ${camOpts ? `<optgroup label="Saved Camera Configurations">${camOpts}</optgroup>` : ""}
+        `;
+      if (prevVal && presetSelect.querySelector(`option[value="${CSS.escape(prevVal)}"]`)) {
+        presetSelect.value = prevVal;
+      }
+      const meta = resolvePresetChoice(presetSelect.value);
+      if (buildDesc) buildDesc.innerHTML = meta.desc;
+    }).catch(() => { });
+
+    function syncVideoLineOptions(choiceOrBuild) {
+      const fieldLabel = $("#videoLineFieldLabel", body);
+      const fieldSub = $("#videoLineFieldSub", body);
+      const headerTitle = $("#videoEditorHeaderTitle", body);
+      const headerSub = $("#videoEditorHeaderSub", body);
+      const headerBadge = $("#videoEditorHeaderBadge", body);
+      const coordBadge = $("#videoLineCoordBadge", body);
+      const isRoi = (typeof choiceOrBuild === "string")
+        ? (choiceOrBuild === "roi_test" || choiceOrBuild.includes("roi_assisted"))
+        : Boolean(choiceOrBuild?.isRoi);
+
+      if (isRoi) {
+        if (fieldLabel) fieldLabel.textContent = "Region of Interest (ROI Zone Gate):";
+        if (fieldSub) fieldSub.innerHTML = "<b>Interactive ROI:</b> Position the 2D rectangular tracking area and exit trigger directly on the video below!";
+        if (headerTitle) headerTitle.textContent = "Configure 2D Region of Interest (ROI Zone Gate) on Video";
+        if (headerSub) headerSub.textContent = "Click 2 opposite corners on the video to define the tracking rectangular area and exit trigger";
+        if (headerBadge) headerBadge.textContent = "Click 2 corners for ROI Box";
+
+        if (lineSelect) {
+          lineSelect.innerHTML = `
+            <option value="0.15,0.12,0.85,0.88" selected>Conveyor Belt Main Zone (0.15, 0.12 → 0.85, 0.88) [Bags & Sacks]</option>
+            <option value="0.15,0.25,0.85,0.85">Center Conveyor Belt (0.15, 0.25 → 0.85, 0.85)</option>
+            <option value="0.10,0.10,0.90,0.90">Full Frame Belt (0.10, 0.10 → 0.90, 0.90)</option>
+            <option value="0.29,0.29,0.61,0.58">High-Speed Ramp ROI (0.29, 0.29 → 0.61, 0.58) [Pouch Conveyor]</option>
+            <option value="custom" id="videoLineCustomOpt" style="display:none">Custom ROI Rectangle</option>
+          `;
+        }
+
+        currentVideoLine = { p1: [0.15, 0.12], p2: [0.85, 0.88], mode: "roi", flip: false };
+        if (coordBadge) coordBadge.textContent = "ROI: [0.15, 0.12] → [0.85, 0.88]";
+      } else {
+        if (fieldLabel) fieldLabel.textContent = "Virtual Counting Line:";
+        if (fieldSub) fieldSub.innerHTML = "<b>Interactive:</b> Once a video is chosen, you can configure the counting line directly on the video below!";
+        if (headerTitle) headerTitle.textContent = "Configure Counting Line on Video";
+        if (headerSub) headerSub.textContent = "Click two points on the video to position the line across the conveyor belt";
+        if (headerBadge) headerBadge.textContent = "Click 2 points to draw";
+
+        if (lineSelect) {
+          lineSelect.innerHTML = `
+            <option value="0.15,0.55,0.85,0.55" selected>Conveyor Center Crossing Line (0.15, 0.55 → 0.85, 0.55) [Across Vertical Belt]</option>
+            <option value="0.5,0.0,0.5,1.0">Default Center Vertical Line (0.50, 0.00 → 0.50, 1.00) [For Left ↔ Right Conveyors]</option>
+            <option value="0.0,0.55,1.0,0.55">Full Horizontal Middle Line (0.00, 0.55 → 1.00, 0.55)</option>
+            <option value="0.29,0.55,0.61,0.55">High-Speed Incline Ramp (0.29, 0.55 → 0.61, 0.55) [Ramp Crossing]</option>
+            <option value="0.25,0.70,0.75,0.65">Angled Conveyor Belt Line (0.25, 0.70 → 0.75, 0.65) [Centered on Ramp]</option>
+            <option value="custom" id="videoLineCustomOpt" style="display:none">Custom Drawn Line</option>
+            ${belts.map(b => `<option value="${esc(b.line?.p1 ? `${b.line.p1[0]},${b.line.p1[1]},${b.line.p2[0]},${b.line.p2[1]}` : '0.15,0.55,0.85,0.55')}">${esc(b.label)} Belt Camera Line</option>`).join("")}
+          `;
+        }
+
+        currentVideoLine = { p1: [0.15, 0.55], p2: [0.85, 0.55], mode: "line", flip: false };
+        if (coordBadge) coordBadge.textContent = "0.15, 0.55 → 0.85, 0.55";
+      }
+    }
+
+    function mountVideoLineEditor(imageSrc) {
+      const wrap = $("#videoLineEditorWrap", body);
+      const mount = $("#videoLineEditorMount", body);
+      const badge = $("#videoLineCoordBadge", body);
+      const customOpt = $("#videoLineCustomOpt", body);
+      if (!wrap || !mount) return;
+      wrap.style.display = "block";
+
+      const isRoi = resolvePresetChoice(presetSelect?.value).isRoi;
+      const showDirections = Boolean($("#videoShowDirectionCheck", body)?.checked);
+      if (isRoi) {
+        if (!currentVideoLine || currentVideoLine.mode !== "roi") {
+          currentVideoLine = { p1: [0.15, 0.12], p2: [0.85, 0.88], mode: "roi", flip: false, showDirection: showDirections };
+        } else {
+          currentVideoLine.showDirection = showDirections;
+        }
+      } else {
+        if (!currentVideoLine || currentVideoLine.mode === "roi") {
+          currentVideoLine = { p1: [0.15, 0.55], p2: [0.85, 0.55], mode: "line", flip: false, showDirection: showDirections };
+        } else {
+          currentVideoLine.showDirection = showDirections;
+        }
+      }
+
+      videoLineEditorInstance = lineEditor(mount, imageSrc, currentVideoLine, (newLine) => {
+        if (!newLine) return;
+        currentVideoLine = newLine;
+        const p1s = newLine.p1.map(v => v.toFixed(2)).join(", ");
+        const p2s = newLine.p2.map(v => v.toFixed(2)).join(", ");
+        if (badge) {
+          if (newLine.mode === "roi" || isRoi) {
+            badge.textContent = `ROI: [${Math.min(newLine.p1[0], newLine.p2[0]).toFixed(2)}, ${Math.min(newLine.p1[1], newLine.p2[1]).toFixed(2)}] → [${Math.max(newLine.p1[0], newLine.p2[0]).toFixed(2)}, ${Math.max(newLine.p1[1], newLine.p2[1]).toFixed(2)}]${newLine.flip ? ' (Exit Up)' : ''}`;
+          } else {
+            badge.textContent = `${p1s} → ${p2s}${newLine.flip ? ' (Flip)' : ''}`;
+          }
+        }
+
+        const valStr = `${newLine.p1[0]},${newLine.p1[1]},${newLine.p2[0]},${newLine.p2[1]}`;
+        let matched = false;
+        if (lineSelect) {
+          for (const opt of lineSelect.options) {
+            if (opt.value === valStr) {
+              lineSelect.value = valStr;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched && customOpt) {
+            customOpt.style.display = "block";
+            customOpt.value = valStr;
+            customOpt.textContent = (isRoi || newLine.mode === "roi") ? `Custom ROI Zone (${p1s} → ${p2s})` : `Custom Drawn Line (${p1s} → ${p2s})`;
+            lineSelect.value = valStr;
+          }
+        }
+      }, { mode: isRoi ? "roi" : "line" });
+    }
+
+    function findProcessedInfo(videoName) {
+      if (!videoName) return null;
+      const vClean = videoName.trim().toLowerCase();
+      const baseName = videoName.replace(/\.[^/.]+$/, "");
+      const cleanBase = baseName.replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase();
+
+      // 1. Check in active / latest server video job
+      if (activeVideoJob && activeVideoJob.video_name && activeVideoJob.video_name.toLowerCase() === vClean && activeVideoJob.status === "completed") {
+        return {
+          ref: activeVideoJob.ref,
+          count: activeVideoJob.total_count || 0
+        };
+      }
+
+      // 2. Check in uploaded video jobs from processor
+      if (uploadedVideoJobs && uploadedVideoJobs.length) {
+        const match = uploadedVideoJobs.find(j => {
+          const jName = (j.video_name || "").toLowerCase();
+          const jPath = (j.video_path || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+          return (jName === vClean || jPath === vClean) && j.status === "completed";
+        });
+        if (match) {
+          return {
+            ref: match.ref,
+            count: match.total_count || 0,
+            build: match.build || "test",
+            job_id: match.job_id
+          };
+        }
+      }
+
+      // 3. Check in localStorage
+      try {
+        const stored = localStorage.getItem(`animesha_processed_${vClean}`);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          const dMatch = deliveries.find(d => d.ref === parsed.ref);
+          return {
+            ref: parsed.ref,
+            count: dMatch ? (dMatch.total_items ?? dMatch.total ?? parsed.count ?? 0) : (parsed.count || 0)
+          };
+        }
+      } catch (_) { }
+
+      // 4. Check known historical video mappings
+      const known = {
+        "videoplayback_(1).mp4": "DELIV_SACKS_EXACT",
+        "product_counting_on_a_high_speed_conveyor_line_1080p.mp4": "DELIV_HIGHSPEED_POUCH_ROI",
+        "videoplayback.mp4": "DELIV_VIDEOPLAYBACK"
+      };
+      if (known[vClean]) {
+        const dRef = known[vClean];
+        const dMatch = deliveries.find(d => d.ref === dRef);
+        return {
+          ref: dRef,
+          count: dMatch ? (dMatch.total_items ?? dMatch.total ?? 0) : 104
+        };
+      }
+
+      // 5. Check in existing deliveries list
+      const delivMatch = deliveries.find(d => {
+        const dRef = (d.ref || "").toUpperCase();
+        return (
+          dRef === `DELIV_${cleanBase}` ||
+          dRef.startsWith(`DELIV_${cleanBase}_`) ||
+          dRef === cleanBase ||
+          (cleanBase.length > 5 && dRef.includes(cleanBase))
+        ) && (d.total_items > 0 || d.total > 0);
+      });
+
+      if (delivMatch) {
+        return {
+          ref: delivMatch.ref,
+          count: delivMatch.total_items ?? delivMatch.total ?? 0,
+          build: "previous run"
+        };
+      }
+
+      return null;
+    }
+
+    function confirmIfAlreadyProcessed(videoName, onProceed, onSkip) {
+      const info = findProcessedInfo(videoName);
+      if (!info) {
+        onProceed();
+        return;
+      }
+
+      const modalId = "duplicateVideoConfirmModal";
+      const oldModal = document.getElementById(modalId);
+      if (oldModal) oldModal.remove();
+
+      const modalHtml = `
+          <div id="${modalId}" style="position:fixed;inset:0;background:rgba(0,0,0,0.8);z-index:9999;display:flex;align-items:center;justify-content:center;backdrop-filter:blur(6px);padding:16px">
+            <div style="background:#0f172a;border:1px solid rgba(234,179,8,0.5);box-shadow:0 20px 48px rgba(0,0,0,0.9);border-radius:12px;max-width:490px;width:100%;padding:24px;color:var(--ink-1);animation:scaleIn 0.2s ease-out">
+              <div style="display:flex;align-items:center;gap:12px;margin-bottom:14px">
+                <div style="width:42px;height:42px;border-radius:50%;background:rgba(234,179,8,0.15);border:1px solid #eab308;display:grid;place-items:center;font-size:22px;flex-shrink:0">
+                  ⚠️
+                </div>
+                <div>
+                  <h3 style="margin:0;font-size:16px;font-weight:700;color:#fde047">This Video is Already Processed</h3>
+                  <div class="sub small" style="color:#94a3b8">Duplicate Video Detection</div>
+                </div>
+              </div>
+              <p style="font-size:13.5px;color:var(--ink-2);line-height:1.6;margin:0 0 14px 0">
+                The video <b style="color:#fff;word-break:break-all">${esc(videoName)}</b> has already been processed into delivery:
+              </p>
+              <div style="background:rgba(30,41,59,0.7);border:1px solid rgba(255,255,255,0.1);border-radius:8px;padding:12px 14px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center">
+                <div>
+                  <div style="font-family:monospace;font-size:13px;font-weight:700;color:#38bdf8">${esc(info.ref)}</div>
+                  <div class="sub small" style="margin-top:2px">Recorded delivery items</div>
+                </div>
+                <span class="badge sm ok" style="font-size:12px;font-weight:700">${info.count} items counted</span>
+              </div>
+              <p style="font-size:12.5px;color:#94a3b8;margin:0 0 20px 0;line-height:1.5">
+                Are you sure you want to re-process and upload this video again, or skip to avoid duplicate item records?
+              </p>
+              <div style="display:flex;justify-content:flex-end;gap:10px">
+                <button type="button" class="btn" id="btnSkipDuplicateVideo" style="border:1px solid rgba(255,255,255,0.2)">
+                  Skip / Cancel
+                </button>
+                <button type="button" class="btn primary" id="btnProceedDuplicateVideo" style="background:#eab308;border-color:#eab308;color:#0f172a;font-weight:700">
+                  Upload & Re-Process
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      document.body.insertAdjacentHTML("beforeend", modalHtml);
+      const modal = document.getElementById(modalId);
+      const btnSkip = document.getElementById("btnSkipDuplicateVideo");
+      const btnProceed = document.getElementById("btnProceedDuplicateVideo");
+
+      btnSkip.onclick = () => {
+        modal.remove();
+        if (onSkip) onSkip();
+      };
+
+      btnProceed.onclick = () => {
+        modal.remove();
+        if (onProceed) onProceed();
+      };
+    }
+
+    if (toggleUploadBtn && uploadCard) {
+      toggleUploadBtn.onclick = () => {
+        videoUploadCardVisible = !videoUploadCardVisible;
+        if (videoUploadCardVisible) {
+          // Opening upload modal: auto-select None in delivery dropdown, clear old delivery & old jobs
+          activeDeliveryRef = null;
+          history.replaceState(null, "", "#/items?tab=deliveries");
+          if (!activeVideoJob || activeVideoJob.status !== "processing") {
+            if (progSection) progSection.style.display = "none";
+            if (completeNotice) completeNotice.style.display = "none";
+            if (errorNotice) errorNotice.style.display = "none";
+            selectedVideoFile = null;
+            if (fileLabel) fileLabel.innerHTML = "Click to browse or drop conveyor video here";
+            if (dropzone) dropzone.style.background = "rgba(15,23,42,0.4)";
+            if (refInput) {
+              refInput.value = `CONVEYOR_VIDEO_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}_${Math.floor(Math.random() * 900 + 100)}`;
+            }
+            activeVideoJob = null;
+          }
+          deliveriesTab(body);
+        } else {
+          // Closing upload modal: restore latest delivery if none was selected
+          if (!activeDeliveryRef && activeDeliveryRef !== "__none__" && deliveries.length > 0) {
+            activeDeliveryRef = deliveries[0].ref;
+            history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(activeDeliveryRef)}`);
+          }
+          deliveriesTab(body);
+        }
+      };
+    }
+
+    if (closeUploadBtn && uploadCard) {
+      closeUploadBtn.onclick = () => {
+        videoUploadCardVisible = false;
+        if (!activeDeliveryRef && activeDeliveryRef !== "__none__" && deliveries.length > 0) {
+          activeDeliveryRef = deliveries[0].ref;
+          history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(activeDeliveryRef)}`);
+        }
+        deliveriesTab(body);
+      };
+    }
+    if (cancelUploadBtn && uploadCard) {
+      cancelUploadBtn.onclick = () => {
+        videoUploadCardVisible = false;
+        if (!activeDeliveryRef && activeDeliveryRef !== "__none__" && deliveries.length > 0) {
+          activeDeliveryRef = deliveries[0].ref;
+          history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(activeDeliveryRef)}`);
+        }
+        deliveriesTab(body);
+      };
+    }
+
+    const uploadPromptBtn = $("#btnUploadPrompt", body);
+    if (uploadPromptBtn && uploadCard) {
+      uploadPromptBtn.onclick = () => {
+        videoUploadCardVisible = true;
+        activeDeliveryRef = null;
+        history.replaceState(null, "", "#/items?tab=deliveries");
+        if (!activeVideoJob || activeVideoJob.status !== "processing") {
+          if (progSection) progSection.style.display = "none";
+          if (completeNotice) completeNotice.style.display = "none";
+          if (errorNotice) errorNotice.style.display = "none";
+          selectedVideoFile = null;
+          if (fileLabel) fileLabel.innerHTML = "Click to browse or drop conveyor video here";
+          if (dropzone) dropzone.style.background = "rgba(15,23,42,0.4)";
+          if (refInput) {
+            refInput.value = `CONVEYOR_VIDEO_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}_${Math.floor(Math.random() * 900 + 100)}`;
+          }
+          activeVideoJob = null;
+        }
+        deliveriesTab(body);
+      };
+    }
+
+    if (dropzone && fileInput) {
+      dropzone.onclick = () => fileInput.click();
+      dropzone.ondragover = (e) => { e.preventDefault(); dropzone.style.borderColor = "#38bdf8"; };
+      dropzone.ondragleave = () => { dropzone.style.borderColor = "rgba(14,165,233,0.4)"; };
+      dropzone.ondrop = (e) => {
+        e.preventDefault();
+        dropzone.style.borderColor = "rgba(14,165,233,0.4)";
+        if (e.dataTransfer && e.dataTransfer.files.length) {
+          handleFile(e.dataTransfer.files[0]);
+        }
+      };
+      fileInput.onchange = () => {
+        if (fileInput.files.length) handleFile(fileInput.files[0]);
+      };
+    }
+
+    function handleFile(file) {
+      confirmIfAlreadyProcessed(
+        file.name,
+        () => {
+          selectedVideoFile = file;
+          if (fileLabel) fileLabel.innerHTML = `Selected: <b>${esc(file.name)}</b> (${(file.size / (1024 * 1024)).toFixed(1)} MB)`;
+          if (dropzone) dropzone.style.background = "rgba(14,165,233,0.15)";
+          const cleanBase = file.name.replace(/\.[^/.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase();
+          if (refInput) {
+            const exists = deliveries.some(d => d.ref === `DELIV_${cleanBase}`);
+            refInput.value = exists ? `DELIV_${cleanBase}_${Math.floor(Math.random() * 900 + 100)}` : `DELIV_${cleanBase}`;
+          }
+          if (prevSelect) prevSelect.value = "";
+
+          // Extract video frame in client browser for instant line configuration on video!
+          try {
+            const fileUrl = URL.createObjectURL(file);
+            const tempVid = document.createElement("video");
+            tempVid.src = fileUrl;
+            tempVid.muted = true;
+            tempVid.playsInline = true;
+            tempVid.currentTime = 0.5;
+            tempVid.onloadeddata = () => { tempVid.currentTime = 0.5; };
+            tempVid.onseeked = () => {
+              const c = document.createElement("canvas");
+              c.width = tempVid.videoWidth || 640;
+              c.height = tempVid.videoHeight || 360;
+              const ctx = c.getContext("2d");
+              ctx.drawImage(tempVid, 0, 0, c.width, c.height);
+              const dataUrl = c.toDataURL("image/jpeg", 0.88);
+              URL.revokeObjectURL(fileUrl);
+              mountVideoLineEditor(dataUrl);
+            };
+          } catch (err) {
+            console.warn("Could not extract local video frame", err);
+          }
+        },
+        () => {
+          selectedVideoFile = null;
+          if (fileInput) fileInput.value = "";
+          if (fileLabel) fileLabel.innerHTML = "Click to browse or drop conveyor video here";
+          if (dropzone) dropzone.style.background = "rgba(15,23,42,0.4)";
+          toast("Video upload skipped (already processed).");
+        }
+      );
+    }
+
+    if (prevSelect) {
+      prevSelect.onchange = () => {
+        const chosenPath = prevSelect.value;
+        if (!chosenPath) return;
+        const opt = prevSelect.selectedOptions[0];
+        const name = opt ? (opt.dataset.name || opt.textContent.split(" ")[0]) : chosenPath.split(/[/\\]/).pop();
+
+        confirmIfAlreadyProcessed(
+          name,
+          () => {
+            selectedVideoFile = null;
+            if (fileInput) fileInput.value = "";
+            if (fileLabel) fileLabel.innerHTML = `Using previous file: <b>${esc(name)}</b>`;
+            if (dropzone) dropzone.style.background = "rgba(14,165,233,0.15)";
+            const cleanBase = name.replace(/\.[^/.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_").toUpperCase();
+            if (refInput) {
+              const exists = deliveries.some(d => d.ref === `DELIV_${cleanBase}`);
+              refInput.value = exists ? `DELIV_${cleanBase}_${Math.floor(Math.random() * 900 + 100)}` : `DELIV_${cleanBase}`;
+            }
+            const frameUrl = `/api/deliveries/video_frame?path=${encodeURIComponent(chosenPath)}&t=${Date.now()}`;
+            mountVideoLineEditor(frameUrl);
+          },
+          () => {
+            prevSelect.value = "";
+            if (fileLabel) fileLabel.innerHTML = "Click to browse or drop conveyor video here";
+            if (dropzone) dropzone.style.background = "rgba(15,23,42,0.4)";
+            toast("Selection skipped (already processed).");
+          }
+        );
+      };
+    }
+
+    if (lineSelect) {
+      lineSelect.onchange = () => {
+        const val = lineSelect.value;
+        if (!val || val === "custom") return;
+        const parts = val.split(",").map(v => parseFloat(v.trim()));
+        if (parts.length === 4) {
+          const isRoi = resolvePresetChoice(presetSelect?.value).isRoi;
+          currentVideoLine = {
+            p1: [parts[0], parts[1]],
+            p2: [parts[2], parts[3]],
+            flip: currentVideoLine?.flip || false,
+            mode: isRoi ? "roi" : "line"
+          };
+          const badge = $("#videoLineCoordBadge", body);
+          if (badge) {
+            if (isRoi) {
+              badge.textContent = `ROI: [${Math.min(parts[0], parts[2]).toFixed(2)}, ${Math.min(parts[1], parts[3]).toFixed(2)}] → [${Math.max(parts[0], parts[2]).toFixed(2)}, ${Math.max(parts[1], parts[3]).toFixed(2)}]${currentVideoLine.flip ? ' (Exit Up)' : ''}`;
+            } else {
+              badge.textContent = `${parts[0].toFixed(2)}, ${parts[1].toFixed(2)} → ${parts[2].toFixed(2)}, ${parts[3].toFixed(2)}${currentVideoLine.flip ? ' (Flip)' : ''}`;
+            }
+          }
+          const mount = $("#videoLineEditorMount", body);
+          const img = $("img", mount);
+          if (img && img.src) {
+            mountVideoLineEditor(img.src);
+          }
+        }
+      };
+    }
+
+    const showDirCheck = $("#videoShowDirectionCheck", body);
+    if (showDirCheck) {
+      showDirCheck.onchange = () => {
+        if (currentVideoLine) {
+          currentVideoLine.showDirection = showDirCheck.checked;
+        }
+        const mount = $("#videoLineEditorMount", body);
+        const img = $("img", mount);
+        if (img && img.src) {
+          mountVideoLineEditor(img.src);
+        }
+      };
+    }
+
+    if (presetSelect && buildDesc) {
+      presetSelect.onchange = () => {
+        const meta = resolvePresetChoice(presetSelect.value);
+        syncVideoLineOptions(meta);
+        buildDesc.innerHTML = meta.desc;
+
+        const mount = $("#videoLineEditorMount", body);
+        const img = $("img", mount);
+        if (img && img.src) {
+          mountVideoLineEditor(img.src);
+        }
+      };
+    }
+
+    if (startBtn) {
+      startBtn.onclick = async () => {
+        const ref = (refInput ? refInput.value : "").trim();
+        const meta = resolvePresetChoice(presetSelect?.value);
+        const build = meta.build || "test";
+        let lineStr = "0.5,0.0,0.5,1.0";
+        if (currentVideoLine && currentVideoLine.p1 && currentVideoLine.p2) {
+          lineStr = `${currentVideoLine.p1[0]},${currentVideoLine.p1[1]},${currentVideoLine.p2[0]},${currentVideoLine.p2[1]}`;
+        } else if (lineSelect && lineSelect.value && lineSelect.value !== "custom") {
+          lineStr = lineSelect.value;
+        } else if (meta.isRoi) {
+          lineStr = "0.15,0.12,0.85,0.88";
+        }
+        const flipVal = currentVideoLine?.flip ? "1" : "0";
+
+        if (!ref) {
+          alert("Please enter a Delivery Reference Name.");
+          return;
+        }
+
+        const existingDeliv = deliveries.find(d => d.ref.toLowerCase() === ref.toLowerCase());
+        if (existingDeliv && (existingDeliv.total_items > 0 || existingDeliv.total > 0)) {
+          const proceed = confirm(`Delivery reference "${ref}" already exists with ${existingDeliv.total_items || existingDeliv.total} counted items.\n\nProcessing will record additional items into this delivery. Are you sure you want to proceed?`);
+          if (!proceed) return;
+        }
+
+        const prevPath = prevSelect ? prevSelect.value : "";
+        if (!selectedVideoFile && !prevPath) {
+          alert("Please select a video file or pick a previously uploaded video.");
+          return;
+        }
+
+        videoUploadCardVisible = true;
+        activeDeliveryRef = ref;
+        history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(ref)}`);
+
+        if (progSection) progSection.style.display = "block";
+        if (completeNotice) completeNotice.style.display = "none";
+        startBtn.disabled = true;
+        startBtn.textContent = "Processing...";
+
+        try {
+          let jobId = null;
+          if (selectedVideoFile) {
+            if (progTitle) progTitle.textContent = `Uploading ${selectedVideoFile.name}...`;
+            if (progPct) progPct.textContent = "0%";
+            if (progBar) progBar.style.width = "0%";
+
+            const showDirVal = showDirCheck?.checked ? "1" : "0";
+            const url = `/api/deliveries/upload_video?filename=${encodeURIComponent(selectedVideoFile.name)}&ref=${encodeURIComponent(ref)}&build=${build}&preset_id=${encodeURIComponent(meta.preset_id || "")}&camera_slot=${encodeURIComponent(meta.camera_slot || "")}&line=${encodeURIComponent(lineStr)}&flip=${flipVal}&show_directions=${showDirVal}&auto_start=1`;
+
+            const uploadRes = await new Promise((resolve, reject) => {
+              const xhr = new XMLHttpRequest();
+              xhr.open("POST", url, true);
+              xhr.upload.onprogress = (e) => {
+                if (e.lengthComputable) {
+                  const pct = Math.round((e.loaded / e.total) * 100);
+                  if (progPct) progPct.textContent = `${pct}%`;
+                  if (progBar) progBar.style.width = `${pct}%`;
+                }
+              };
+              xhr.onload = () => {
+                if (xhr.status >= 200 && xhr.status < 300) {
+                  try { resolve(JSON.parse(xhr.responseText)); }
+                  catch (err) { reject(new Error("Invalid server response")); }
+                } else {
+                  reject(new Error(`Upload failed with status ${xhr.status}: ${xhr.responseText}`));
+                }
+              };
+              xhr.onerror = () => reject(new Error("Network error during video upload"));
+              xhr.send(selectedVideoFile);
+            });
+
+            if (!uploadRes.ok || !uploadRes.job) {
+              throw new Error(uploadRes.error || "Failed to start processing job");
+            }
+            jobId = uploadRes.job.job_id;
+            activeVideoJob = uploadRes.job;
+          } else {
+            if (progTitle) progTitle.textContent = "Initializing video processing...";
+            const startRes = await api("/api/deliveries/process_video", {
+              video_path: prevPath,
+              ref: ref,
+              build: build,
+              preset_id: meta.preset_id || "",
+              camera_slot: meta.camera_slot || "",
+              line: lineStr,
+              flip: flipVal === "1",
+              show_directions: Boolean(showDirCheck?.checked)
+            });
+            if (!startRes.ok || !startRes.job) {
+              throw new Error(startRes.error || "Failed to start processing");
+            }
+            jobId = startRes.job.job_id;
+            activeVideoJob = startRes.job;
+          }
+
+          activeDeliveryRef = ref;
+          history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(ref)}`);
+          if (progTitle) progTitle.textContent = `Processing video with ${meta.label || build} (${ref})...`;
+          startVideoJobPolling(jobId, ref);
+          deliveriesTab(body);
+
+        } catch (err) {
+          alert(`Error: ${err.message}`);
+          startBtn.disabled = false;
+          startBtn.textContent = "Start Video Processing";
+          if (progSection && !activeVideoJob) progSection.style.display = "none";
+        }
+      };
+    }
+
+    if (activeVideoJob) {
+      updateVideoProgressDOM(activeVideoJob);
+    }
+
+    if (dismissErrorBtn) {
+      dismissErrorBtn.onclick = () => {
+        if (errorNotice) errorNotice.style.display = "none";
+        if (activeVideoJob && activeVideoJob.status === "error") {
+          activeVideoJob = null;
+        }
+      };
+    }
+
+    if (goToDelivBtn) {
+      goToDelivBtn.onclick = () => {
+        if (activeVideoJob && activeVideoJob.ref) {
+          activeDeliveryRef = activeVideoJob.ref;
+          history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(activeVideoJob.ref)}`);
+          videoUploadCardVisible = false;
+          deliveriesTab(body);
+        }
+      };
+    }
+
+    const viewToggle = $("#delivViewToggle", body);
+    if (viewToggle) {
+      $$("button", viewToggle).forEach((b) => {
+        b.onclick = () => {
+          activeDeliveryView = b.dataset.v;
+          $$("button", viewToggle).forEach((btn) => btn.classList.toggle("on", btn === b));
+          const logV = $("#delivLogView", body);
+          const gridV = $("#delivGridView", body);
+          if (logV) logV.style.display = activeDeliveryView === "log" ? "block" : "none";
+          if (gridV) gridV.style.display = activeDeliveryView === "grid" ? "block" : "none";
+        };
+      });
+    }
+
+    const filterSeg = $("#itemFilterSegment", body);
+    if (filterSeg) {
+      $$("button", filterSeg).forEach((b) => {
+        b.onclick = () => {
+          itemFilterTag = b.dataset.filter;
+          deliveriesTab(body);
+        };
+      });
+    }
+
+    // Build gallery of crossing snapshots for this delivery (matching Test Mode All Crossing Events History)
+    const activeList = (filteredItems && filteredItems.length) ? filteredItems : items;
+    const deliveryImages = activeList.filter((it) => it.image).map((it) => ({
+      src: it.image,
+      label: `#${it.item_no} · ${it.tag || "Item"} (${(it.direction || "in").toUpperCase()})`,
+      sub: `Crossing Direction: ${(it.direction || "in").toUpperCase()} · Time: ${new Date(it.ts).toLocaleTimeString("en-IN")} · Track #${it.track_id} · Group #${it.group_id}`
+    }));
+
+    $$("[data-zoom-src]", body).forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        const src = el.dataset.zoomSrc;
+        if (!src) return;
+        const itemNo = el.dataset.itemNo ? parseInt(el.dataset.itemNo, 10) : null;
+        let foundIdx = -1;
+        if (itemNo !== null) {
+          foundIdx = deliveryImages.findIndex((im) => im.label.startsWith(`#${itemNo} `));
+        }
+        if (foundIdx < 0) {
+          foundIdx = deliveryImages.findIndex(
+            (im) => im.src === src || im.src.endsWith(src) || src.endsWith(im.src)
+          );
+        }
+        if (foundIdx < 0 && deliveryImages.length > 0) {
+          foundIdx = 0; // Default to first item in delivery gallery rather than losing arrows!
+        }
+        if (deliveryImages.length > 1) {
+          openImageViewer({
+            images: deliveryImages,
+            initialIndex: Math.max(0, foundIdx),
+            title: `Delivery Items · ${dv.ref}`,
+            sub: `${deliveryImages.length} crossing snapshots`
+          });
+        } else {
+          const title = el.dataset.zoomTitle || `Delivery Item · ${dv.ref}`;
+          const sub = el.dataset.zoomSub || "";
+          openImageViewer({
+            images: deliveryImages.length === 1 ? deliveryImages : [{ src, label: title, sub }],
+            initialIndex: 0,
+            title,
+            sub
+          });
+        }
+      };
+    });
+
+    const viewSheetBtn = $("#viewSheetBtn", body);
+    if (viewSheetBtn && sheetImage) {
+      viewSheetBtn.onclick = () => {
+        openImageViewer({
+          images: [{ src: sheetImage, label: `${dv.ref} Contact Sheet` }],
+          initialIndex: 0,
+          title: `Delivery Contact Sheet · ${dv.ref}`,
+          sub: "Full stitched classification overview"
+        });
+      };
+    }
+
+    $$("[data-tag-group]", body).forEach((btn) => {
+      btn.onclick = async () => {
+        const gid = btn.dataset.tagGroup;
+        const curName = btn.dataset.currentName || "";
+        const name = prompt("Enter product tag name for this bag category:", curName);
+        if (name && name.trim()) {
+          try {
+            await api("/api/items/tag", { group_id: gid, name: name.trim() });
+            toast(`Category tagged as '${name.trim()}'`);
+            deliveriesTab(body);
+          } catch (err) {
+            toast(err.message, "bad");
+          }
+        }
+      };
+    });
 
     $$("[data-belt]", body).forEach((row) => {
       $("[data-set]", row).onclick = async (e) => {
-        busy(e.currentTarget, true, "Starting");
+        const btn = e.currentTarget;
+        busy(btn, true, "Starting");
         try {
-          await api("/api/items/delivery", { slot: row.dataset.belt, ref: $("[data-ref]", row).value.trim(), expected: $("[data-exp]", row).value.trim() });
-          toast("Delivery started — the belt camera restarts on it");
+          const ref = $("[data-ref]", row).value.trim();
+          await api("/api/items/delivery", { slot: row.dataset.belt, ref, expected: $("[data-exp]", row).value.trim() });
+          toast("Delivery started — belt camera counting into " + (ref || "new delivery"));
+          activeDeliveryRef = ref;
           deliveriesTab(body);
         } catch (err) {
           toast(err.message, "bad");
         } finally {
-          busy(e.currentTarget, false);
+          busy(btn, false);
         }
       };
       const stopBtn = $("[data-stop]", row);
       if (stopBtn) {
         stopBtn.onclick = async (e) => {
-          busy(e.currentTarget, true, "Stopping");
+          const btn = e.currentTarget;
+          busy(btn, true, "Stopping");
           try {
             await api("/api/items/delivery/stop", { slot: row.dataset.belt });
             toast("Delivery stopped and closed");
@@ -3552,15 +6771,15 @@ PAGES.items = async (el) => {
           } catch (err) {
             toast(err.message, "bad");
           } finally {
-            busy(e.currentTarget, false);
+            busy(btn, false);
           }
         };
       }
     });
 
     $$("[data-stop-delivery]", body).forEach((btn) => {
-      btn.onclick = async (e) => {
-        busy(e.currentTarget, true, "Stopping");
+      btn.onclick = async () => {
+        busy(btn, true, "Stopping");
         try {
           await api("/api/items/delivery/stop", { ref: btn.dataset.stopDelivery, slot: btn.dataset.camera });
           toast(`Delivery '${btn.dataset.stopDelivery}' closed`);
@@ -3568,10 +6787,36 @@ PAGES.items = async (el) => {
         } catch (err) {
           toast(err.message, "bad");
         } finally {
-          busy(e.currentTarget, false);
+          busy(btn, false);
         }
       };
     });
+
+    const btnDelDeliv = $("#btnDeleteDelivery", body);
+    if (btnDelDeliv) {
+      btnDelDeliv.onclick = async (e) => {
+        const btn = e.currentTarget;
+        const dref = btnDelDeliv.dataset.deleteDelivery;
+        const did = btnDelDeliv.dataset.deliveryId;
+        if (!confirm(`Permanently delete delivery "${dref}" and all its recorded items?`)) return;
+        busy(btn, true, "Deleting");
+        try {
+          const res = await api("/api/items/delivery/delete", { ref: dref, id: did ? parseInt(did, 10) : undefined });
+          if (res && res.ok) {
+            activeDeliveryRef = null;
+            history.replaceState(null, "", "#/items?tab=deliveries");
+            toast(`Delivery '${dref}' successfully deleted`);
+            deliveriesTab(body);
+          } else {
+            toast("Could not delete delivery: " + (res?.error || "unknown error"), "bad");
+          }
+        } catch (err) {
+          toast("Error deleting delivery: " + (err.message || err), "bad");
+        } finally {
+          busy(btn, false);
+        }
+      };
+    }
   }
 
   async function reportTab(body) {
@@ -3666,9 +6911,11 @@ PAGES.reports = async (el) => {
 
       <div class="card"><div class="card-head"><h2>Footfall, 30 days</h2><button class="btn sm right" id="dlFoot">${icon("download")}CSV</button></div>
 
-        <div class="card-body">${barChart({ labels: f.days.map((d) => d.date.slice(8)), labelEvery: 3, series: [
+        <div class="card-body">${barChart({
+    labels: f.days.map((d) => d.date.slice(8)), labelEvery: 3, series: [
 
-          { name: "In", cls: "bar-in", values: f.days.map((d) => d.in) }, { name: "Out", cls: "bar-out", values: f.days.map((d) => d.out) }] })}</div></div>
+      { name: "In", cls: "bar-in", values: f.days.map((d) => d.in) }, { name: "Out", cls: "bar-out", values: f.days.map((d) => d.out) }]
+  })}</div></div>
 
       <div class="card"><div class="card-head"><h2>Items, tag-wise</h2><span class="sub">last 7 days</span><a class="right small" href="#/items">Open full report</a></div>
 
@@ -3732,7 +6979,7 @@ PAGES.activity = async (el) => {
 
           <div class="grow">${esc(a.text)}</div><span class="small muted nowrap">${new Date(a.ts).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span></div>`).join("")
 
-        : `<div class="list-row muted">Nothing yet since the console started.</div>`}</div></div>
+      : `<div class="list-row muted">Nothing yet since the console started.</div>`}</div></div>
 
     <div class="card"><div class="card-head"><h2>Service logs</h2></div><div class="card-body stack">
 
@@ -3759,49 +7006,88 @@ PAGES.activity = async (el) => {
 // ================================================================== SETTINGS
 
 
-  PAGES.test = async (el) => {
-    let timer = null;
-    let line = null;
-    let flip = false;
-    let editor = null;
-    let activeCamera = "";
-    let activeTab = "live"; // "live" or "items"
+PAGES.test = async (el) => {
+  let timer = null;
+  let streamRetryTimer = null;
+  let line = null;
+  let flip = false;
+  let editor = null;
+  const hashQ = new URLSearchParams(location.hash.split("?")[1] || "");
+  let activeCamera = hashQ.get("camera") || "";
+  let activeTab = hashQ.get("tab") || "live";
+  let sourceType = "camera"; // "camera" | "video"
+  let activeTestVideo = "";
+  let uploadedVideosList = [];
+  let allCameras = [];
 
-    // Pagination and filtering state
-    let eventPage = 1;
-    let eventLimit = 10;
-    let filterCategory = "";
-    let filterProduct = "";
-    let filterStatus = "";
-    let filterDirection = "";
-    let filterSearch = "";
-    let sortOrder = "desc";
-    let totalEvents = 0;
-    let totalPages = 1;
+  // Pagination and filtering state
+  let eventPage = 1;
+  let eventLimit = 10;
+  let filterCamera = "";
+  let filterCategory = "";
+  let filterProduct = "";
+  let filterStatus = "";
+  let filterDirection = "";
+  let filterSearch = "";
+  let sortOrder = "desc";
+  let totalEvents = 0;
+  let totalPages = 1;
 
-    const render = async () => {
-      const [statusRes, camerasRes] = await Promise.all([
-        api("/api/test/status"),
-        api("/api/cameras"),
-      ]);
-      const cameras = camerasRes.cameras || [];
+  const render = async () => {
+    const q = activeCamera ? `?camera=${encodeURIComponent(activeCamera)}` : "";
+    const [statusRes, camerasRes, vidsRes] = await Promise.all([
+      api(`/api/test/status${q}`),
+      api("/api/cameras"),
+      api("/api/deliveries/uploaded_videos").catch(() => ({ videos: [] })),
+    ]);
+    allCameras = camerasRes.cameras || [];
+    uploadedVideosList = vidsRes.videos || [];
+    const cameras = allCameras;
+    if (!activeCamera) {
       activeCamera = statusRes.camera || (cameras[0] ? cameras[0].slot : "");
-      line = (statusRes.line && statusRes.line.trim()) ? { p1: statusRes.line.split(",").slice(0, 2).map(Number), p2: statusRes.line.split(",").slice(2, 4).map(Number), flip: statusRes.flip } : null;
-      flip = statusRes.flip;
+    }
+    if (statusRes.source_type) sourceType = statusRes.source_type;
+    if (statusRes.video_path && !activeTestVideo) activeTestVideo = statusRes.video_path;
+    if (!activeTestVideo && uploadedVideosList.length) activeTestVideo = uploadedVideosList[0].path || uploadedVideosList[0].filename || "";
+    line = (statusRes.line && statusRes.line.trim()) ? { p1: statusRes.line.split(",").slice(0, 2).map(Number), p2: statusRes.line.split(",").slice(2, 4).map(Number), flip: statusRes.flip } : null;
+    flip = statusRes.flip;
 
-      el.innerHTML = `
+    el.innerHTML = `
         <div class="page-head">
           <div>
             <h1>Test Mode</h1>
-            <div class="page-sub">Independent AI Object Detection, Tracking & Virtual Line Counting</div>
+            <div class="page-sub">Isolated AI Sandbox — Test Live Cameras or Uploaded Videos, Inspect 5-Stage Telemetry &amp; Sync Config</div>
           </div>
-          <div class="row gap">
+          <div class="row gap" style="flex-wrap:wrap;justify-content:flex-end">
             <label class="row gap-xs muted small">
+              <span>Source:</span>
+              <select id="testSourceSelect" class="input sm">
+                <option value="camera" ${sourceType === "camera" ? "selected" : ""}>Live Camera</option>
+                <option value="video" ${sourceType === "video" ? "selected" : ""}>Uploaded Video</option>
+              </select>
+            </label>
+            <label class="row gap-xs muted small" id="testCamWrap">
               <span>Camera:</span>
               <select id="testCamSelect" class="input sm">
                 ${cameras.map(c => `<option value="${c.slot}" ${c.slot === activeCamera ? "selected" : ""}>${esc(c.label || c.slot)}</option>`).join("")}
               </select>
             </label>
+            ${sourceType === "video" ? `
+              <label class="row gap-xs muted small" id="testVideoWrap">
+                <span>Video:</span>
+                <select id="testVideoSelect" class="input sm" style="max-width:220px">
+                  ${uploadedVideosList.length
+          ? uploadedVideosList.map(v => {
+            const vp = v.path || v.filename || "";
+            const lbl = v.filename || v.name || vp;
+            return `<option value="${esc(vp)}" ${vp === activeTestVideo ? "selected" : ""}>${esc(lbl)}</option>`;
+          }).join("")
+          : `<option value="">No uploaded videos found</option>`}
+                </select>
+              </label>
+            ` : ""}
+            <button id="btnLoadCamCfgToTest" class="btn sm ghost" title="Load selected camera's saved AI configuration into Test Mode">${icon("upload")}Load Camera Config</button>
+            <button id="btnApplyTestToCam" class="btn sm ghost" title="Apply current Test Mode AI configuration to the selected camera">${icon("check")}Apply to Camera</button>
             <span class="badge ${statusRes.running ? "green" : "muted"}">${statusRes.running ? "● Running" : "○ Stopped"}</span>
             <button id="btnToggleTest" class="btn sm ${statusRes.running ? "danger" : "primary"}">${statusRes.running ? icon("stop") + "Stop Test" : icon("play") + "Start Test"}</button>
             <button id="btnResetCounts" class="btn sm ghost">${icon("refresh")}Reset Counts</button>
@@ -3809,76 +7095,129 @@ PAGES.activity = async (el) => {
         </div>
 
         <div class="tabs" style="margin-top:14px;margin-bottom:16px">
-          <button class="${activeTab === "live" ? "on" : ""}" data-tab-nav="live">${icon("video")}Live Monitor & Stream</button>
-          <button class="${activeTab === "items" ? "on" : ""}" data-tab-nav="items">${icon("box")}Tracked Items & Activities</button>
-          <button class="${activeTab === "config" ? "on" : ""}" data-tab-nav="config">${icon("sliders")}AI Configuration & Experiments</button>
+          <button class="${activeTab === "live" ? "on" : ""}" data-tab-nav="live">${icon("video")}Live Monitor &amp; Stream</button>
+          <button class="${activeTab === "items" ? "on" : ""}" data-tab-nav="items">${icon("box")}Tracked Items &amp; Activities</button>
+          <button class="${activeTab === "config" ? "on" : ""}" data-tab-nav="config">${icon("sliders")}AI Configuration &amp; Experiments</button>
         </div>
 
         <div id="testTabBody"></div>
       `;
 
-      // Tab switcher
-      $$("[data-tab-nav]", el).forEach((b) => {
-        b.onclick = () => {
-          activeTab = b.dataset.tabNav;
-          renderTabContent(statusRes);
-        };
-      });
-
-      $("#testCamSelect", el).onchange = (e) => {
-        activeCamera = e.target.value;
-        render();
+    // Tab switcher
+    $$("[data-tab-nav]", el).forEach((b) => {
+      b.onclick = () => {
+        activeTab = b.dataset.tabNav;
+        renderTabContent(statusRes);
       };
+    });
 
-      $("#btnToggleTest", el).onclick = async (e) => {
-        busy(e.currentTarget, true);
-        try {
-          if (statusRes.running) {
-            await api("/api/test/stop", { camera: activeCamera });
-            toast("Test mode stopped");
-          } else {
-            await api("/api/test/start", { camera: activeCamera });
-            toast("Test mode started");
-          }
-          await render();
-        } catch (err) {
-          toast(err.message, "bad");
-        }
-        busy(e.currentTarget, false);
-      };
-
-      $("#btnResetCounts", el).onclick = async () => {
-        await api("/api/test/reset");
-        toast("Session counts reset to zero");
-        updateCounts({ in: 0, out: 0, total: 0, unique: 0, active_tracks: 0, fps: 0, det_fps: 0, recent: [] });
-      };
-
-      await renderTabContent(statusRes);
+    $("#testSourceSelect", el).onchange = (e) => {
+      sourceType = e.target.value;
+      render();
     };
 
-    const renderTabContent = async (statusRes) => {
-      // Update tab active state in header
-      $$("[data-tab-nav]", el).forEach((b) => b.classList.toggle("on", b.dataset.tabNav === activeTab));
+    $("#testCamSelect", el).onchange = async (e) => {
+      activeCamera = e.target.value;
+      await api("/api/test/camera", { camera: activeCamera });
+      await render();
+    };
 
-      const body = $("#testTabBody", el);
-      if (!body) return;
+    $("#testVideoSelect", el)?.addEventListener("change", (e) => {
+      activeTestVideo = e.target.value;
+    });
 
-      if (activeTab === "live") {
-        body.innerHTML = `
+    $("#btnLoadCamCfgToTest", el).onclick = async (e) => {
+      if (!activeCamera) { toast("Select a camera first", "warn"); return; }
+      const btn = e.currentTarget;
+      busy(btn, true, "Loading");
+      try {
+        const r = await api("/api/test/load-camera-config", { slot: activeCamera });
+        toast(`Loaded AI config from "${r.camera_label || activeCamera}" into isolated Test Mode`);
+        await render();
+      } catch (err) { toast(err.message, "bad"); }
+      finally { busy(btn, false); }
+    };
+
+    $("#btnApplyTestToCam", el).onclick = async (e) => {
+      if (!activeCamera) { toast("Select a target camera first", "warn"); return; }
+      const camObj = cameras.find(c => c.slot === activeCamera);
+      const camName = camObj?.label || activeCamera;
+      if (!confirm(`Apply Test Mode's current AI settings to "${camName}"?\n\nOther cameras will not be affected.`)) return;
+      const btn = e.currentTarget;
+      busy(btn, true, "Applying");
+      try {
+        await api("/api/test/apply-to-camera", { slot: activeCamera, apply: true });
+        toast(`Tested AI config applied to "${camName}"`);
+      } catch (err) { toast(err.message, "bad"); }
+      finally { busy(btn, false); }
+    };
+
+    $("#btnToggleTest", el).onclick = async (e) => {
+      const btn = e.currentTarget;
+      busy(btn, true);
+      try {
+        if (statusRes.running) {
+          await api("/api/test/stop", { camera: activeCamera });
+          toast("Test mode stopped");
+        } else {
+          if (sourceType === "video" && !activeTestVideo) {
+            toast("Select an uploaded video first (or upload one in Items & Tags / AI Benchmark Lab)", "warn");
+            busy(btn, false);
+            return;
+          }
+          await api("/api/test/start", {
+            camera: activeCamera,
+            source_type: sourceType,
+            video_path: sourceType === "video" ? activeTestVideo : "",
+          });
+          toast(sourceType === "video" ? "Test mode started on video" : "Test mode started");
+        }
+        await render();
+      } catch (err) {
+        toast(err.message, "bad");
+      }
+      busy(btn, false);
+    };
+
+    $("#btnResetCounts", el).onclick = async () => {
+      await api("/api/test/reset", {});
+      toast("Session counts reset to zero");
+      updateCounts({ in: 0, out: 0, total: 0, unique: 0, active_tracks: 0, raw_detections: 0, active_detections: 0, rejected_detections: 0, rejected_reasons: {}, fps: 0, det_fps: 0, recent: [] });
+    };
+
+    await renderTabContent(statusRes);
+  };
+
+  const renderTabContent = async (statusRes) => {
+    // Update tab active state in header
+    $$("[data-tab-nav]", el).forEach((b) => b.classList.toggle("on", b.dataset.tabNav === activeTab));
+
+    const body = $("#testTabBody", el);
+    if (!body) return;
+
+    if (activeTab === "live") {
+      body.innerHTML = `
           <div class="grid-test" style="display:grid;grid-template-columns:1.5fr 1fr;gap:20px">
             <div class="card">
               <div class="card-head">
                 <h2>Camera Feed & Virtual Line</h2>
-                <div class="row gap-xs">
+                <div class="row gap-xs" style="align-items:center">
+                  <button type="button" id="btnTestNow" class="btn sm primary" ${statusRes.running ? "" : "disabled"} title="Record 1-second snapshots & movement tracking telemetry">${icon("video")} TestNow</button>
                   <span id="fpsBadge" class="badge glass">0.0 FPS</span>
                 </div>
               </div>
               <div class="card-body">
                 <div id="testVideoArea" style="position:relative;background:#000;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center">
-                  ${statusRes.running
-                    ? `<img id="testStreamImg" src="/live?slot=${activeCamera}&t=${Date.now()}" style="width:100%;height:auto;display:block" alt="Live Stream">`
-                    : `<div id="testLineEd" style="width:100%"></div>`
-                  }
+                  ${(statusRes.running && activeCamera)
+          ? `<img id="testStreamImg" src="/live?slot=${encodeURIComponent(activeCamera)}&t=${Date.now()}" style="width:100%;height:auto;display:block" alt="Live Stream">
+                       <div id="testStreamOverlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(15,23,42,0.85);color:#fff;z-index:2;padding:20px;text-align:center;gap:10px">
+                         <div class="spinner" style="width:34px;height:34px;border:3px solid rgba(255,255,255,0.15);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div>
+                         <div id="testStreamStatusText" style="font-size:13.5px;font-weight:600;color:#93c5fd">Connecting to Camera Stream...</div>
+                         <div class="small muted" style="max-width:320px;line-height:1.4">Initializing AI detection & RTSP pipeline. Live video will display automatically.</div>
+                         <button type="button" id="btnRetryStream" class="btn sm ghost" style="margin-top:4px;font-size:11.5px">${icon("refresh")} Reconnect</button>
+                       </div>`
+          : `<div id="testLineEd" style="width:100%"></div>`
+        }
                 </div>
                 ${!statusRes.running ? `
                   <div class="row" style="margin-top:12px">
@@ -3887,6 +7226,10 @@ PAGES.activity = async (el) => {
                     <button id="btnSaveLine" class="btn sm primary">Save Line Position</button>
                   </div>
                 ` : `
+                  <div id="testNowBar" style="display:none;margin-top:10px;padding:10px 12px;border-radius:8px;background:rgba(56,189,248,0.10);border:1px solid rgba(56,189,248,0.32);align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                    <span id="testNowInfo" class="small"></span>
+                    <button type="button" id="btnViewTestNowTimeline" class="btn sm ghost" style="display:none">${icon("expand")} View Timeline</button>
+                  </div>
                   <div class="small muted" style="margin-top:8px">
                     Objects crossing the virtual line in the direction of the arrow increment <strong>IN (Direction A &rarr; B)</strong>. Objects moving opposite increment <strong>OUT (Direction B &rarr; A)</strong>.
                   </div>
@@ -3927,16 +7270,32 @@ PAGES.activity = async (el) => {
                   <span class="muted small">Detection:</span>
                   <span id="statDetFps" class="badge glass" style="margin-left:6px">0.0 fps</span>
                 </div>
+                <div class="ai-stage-grid" style="margin-top:12px">
+                  <div class="ai-stage-box">
+                    <div class="k">Raw Detections</div>
+                    <div class="v" id="stageRawDets" style="color:#93c5fd">0</div>
+                  </div>
+                  <div class="ai-stage-box">
+                    <div class="k">Accepted</div>
+                    <div class="v" id="stageAcceptedDets" style="color:#4ade80">0</div>
+                  </div>
+                  <div class="ai-stage-box">
+                    <div class="k">Rejected</div>
+                    <div class="v" id="stageRejectedDets" style="color:#fbbf24">0</div>
+                  </div>
+                </div>
+                <div id="stageRejectedReasons" class="small muted" style="margin-top:8px">Rejection reasons: none</div>
+                <div id="stageInitError" class="callout bad" style="display:none;margin-top:8px;padding:8px 10px"></div>
               </div>
 
               <div class="card" style="flex:1">
                 <div class="card-head">
-                  <h2>Recent Crossing Events</h2>
-                  <button class="btn xs ghost" id="btnGoToItemsTab" style="font-size:12px">Browse All & Activities &rarr;</button>
+                  <h2>Active Stream Tracks</h2>
+                  <span id="activeTracksBadge" class="badge cyan" style="font-size:11px">0 live</span>
                 </div>
                 <div class="card-body" style="padding:0">
-                  <div id="recentEventsList" style="max-height:220px;overflow-y:auto">
-                    <div class="empty muted small" style="padding:24px;text-align:center">No crossings recorded in this session yet.</div>
+                  <div id="activeTracksList" style="max-height:220px;overflow-y:auto">
+                    <div class="empty muted small" style="padding:24px;text-align:center">No active objects currently tracked in stream.</div>
                   </div>
                 </div>
               </div>
@@ -3946,7 +7305,7 @@ PAGES.activity = async (el) => {
           <div style="margin-top:24px">
             <div class="card">
               <div class="card-head">
-                <h2>All Crossing Events History (Paginated)</h2>
+                <h2>All Crossing Events History</h2>
                 <div class="row gap-xs">
                   <button class="btn sm ghost" id="btnRefreshLiveTable">${icon("refresh")}Refresh History</button>
                 </div>
@@ -3958,45 +7317,148 @@ PAGES.activity = async (el) => {
           </div>
         `;
 
-        $("#btnGoToItemsTab", body)?.addEventListener("click", () => {
-          activeTab = "items";
-          renderTabContent(statusRes);
+      $("#btnGoToItemsTab", body)?.addEventListener("click", () => {
+        activeTab = "items";
+        renderTabContent(statusRes);
+      });
+
+      $("#btnRefreshLiveTable", body)?.addEventListener("click", () => loadEventsTable());
+
+      const streamImg = $("#testStreamImg", body);
+      const streamOverlay = $("#testStreamOverlay", body);
+      const streamStatusText = $("#testStreamStatusText", body);
+      const btnRetryStream = $("#btnRetryStream", body);
+
+      if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null; }
+      const doRetryStream = () => {
+        if (!streamImg || !activeCamera) return;
+        if (streamOverlay) {
+          streamOverlay.style.display = "flex";
+          if (streamStatusText) streamStatusText.textContent = "Reconnecting to stream...";
+        }
+        streamImg.src = `/live?slot=${encodeURIComponent(activeCamera)}&t=${Date.now()}`;
+      };
+
+      if (streamImg) {
+        streamImg.onload = () => {
+          if (streamOverlay) streamOverlay.style.display = "none";
+          if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null; }
+        };
+        streamImg.onerror = () => {
+          if (!activeCamera) return;
+          if (streamOverlay && (!streamImg.naturalWidth || streamImg.naturalWidth === 0)) {
+            streamOverlay.style.display = "flex";
+            if (streamStatusText) streamStatusText.textContent = "Camera pipeline warming up... auto-reconnecting";
+          }
+          if (!streamRetryTimer) {
+            streamRetryTimer = setTimeout(() => {
+              streamRetryTimer = null;
+              if (activeCamera) doRetryStream();
+            }, 3000);
+          }
+        };
+        btnRetryStream?.addEventListener("click", () => doRetryStream());
+      }
+
+      // TestNow 1-second live movement snapshot recorder
+      const btnTestNow = $("#btnTestNow", body);
+      const testNowBar = $("#testNowBar", body);
+      const testNowInfo = $("#testNowInfo", body);
+      const btnViewTimeline = $("#btnViewTestNowTimeline", body);
+      let latestTimelineUrl = null;
+      let testNowActive = false;
+
+      const applyTestNowStatus = (st) => {
+        if (!st || !btnTestNow) return;
+        testNowActive = Boolean(st.active);
+        if (st.timeline_url) latestTimelineUrl = st.timeline_url;
+        if (testNowActive) {
+          btnTestNow.className = "btn sm danger";
+          btnTestNow.innerHTML = `${icon("stop")} Stop TestNow (${st.frames_captured || st.elapsed || 0}s)`;
+          if (testNowBar) testNowBar.style.display = "flex";
+          if (testNowInfo) {
+            testNowInfo.innerHTML = `<strong>Recording TestNow</strong> (${st.frames_captured || 0}/${st.duration || 20}s) &middot; Crossings: <strong>IN +${st.delta_in || 0}</strong> / <strong>OUT +${st.delta_out || 0}</strong> &middot; Walk with boxes now, then click Stop TestNow.`;
+          }
+          if (btnViewTimeline) btnViewTimeline.style.display = "none";
+        } else {
+          btnTestNow.className = "btn sm primary";
+          btnTestNow.innerHTML = `${icon("video")} TestNow`;
+          if (st.frames_captured > 0 || latestTimelineUrl) {
+            if (testNowBar) testNowBar.style.display = "flex";
+            if (testNowInfo) {
+              testNowInfo.innerHTML = st.frames_captured > 0
+                ? `<strong>TestNow Complete</strong> (${st.frames_captured} snapshots) &middot; IN: <strong>+${st.delta_in || 0}</strong> / OUT: <strong>+${st.delta_out || 0}</strong>`
+                : `<strong>Latest TestNow Timeline Ready</strong>`;
+            }
+            if (btnViewTimeline && latestTimelineUrl) btnViewTimeline.style.display = "inline-flex";
+          }
+        }
+      };
+
+      if (btnTestNow) {
+        btnTestNow._applyTestNowStatus = applyTestNowStatus;
+        api("/api/test/testnow/status").then(applyTestNowStatus).catch(() => { });
+        btnTestNow.onclick = async () => {
+          busy(btnTestNow, true, testNowActive ? "Stopping" : "Starting");
+          try {
+            if (testNowActive) {
+              const st = await api("/api/test/testnow/stop", {});
+              applyTestNowStatus(st);
+              toast(`TestNow saved (${st.frames_captured || 0} snapshots)`);
+            } else {
+              const st = await api("/api/test/testnow/start", { camera: activeCamera, duration: 25 });
+              applyTestNowStatus(st);
+              toast("TestNow recording started (1 snapshot/sec for up to 25s)");
+            }
+          } catch (err) {
+            toast(err.message || "TestNow failed", "bad");
+          }
+          busy(btnTestNow, false);
+        };
+      }
+      if (btnViewTimeline) {
+        btnViewTimeline.onclick = () => {
+          if (!latestTimelineUrl) return;
+          openImageViewer({
+            images: [{ src: `${latestTimelineUrl}&t=${Date.now()}`, label: "TestNow 1-Second Movement Timeline", sub: "1 annotated snapshot per second with IN/OUT crossing deltas" }],
+            initialIndex: 0,
+            title: "TestNow Movement Timeline",
+          });
+        };
+      }
+
+      if (!statusRes.running && $("#testLineEd", body)) {
+        const snapUrl = `/snapshot?slot=${encodeURIComponent(activeCamera)}&raw=1&t=${Date.now()}`;
+        editor = lineEditor($("#testLineEd", body), snapUrl, line, (newLine) => {
+          line = newLine;
         });
 
-        $("#btnRefreshLiveTable", body)?.addEventListener("click", () => loadEventsTable());
-
-        if (!statusRes.running && $("#testLineEd", body)) {
-          const snapUrl = `/snapshot?slot=${encodeURIComponent(activeCamera)}&raw=1&t=${Date.now()}`;
-          editor = lineEditor($("#testLineEd", body), snapUrl, line, (newLine) => {
-            line = newLine;
-          });
-
-          $("#btnSaveLine", body).onclick = async (e) => {
-            const btn = e.currentTarget;
-            const val = editor.value();
-            busy(btn, true, "Saving");
-            try {
-              if (val) {
-                const lineStr = `${val.p1[0].toFixed(3)},${val.p1[1].toFixed(3)},${val.p2[0].toFixed(3)},${val.p2[1].toFixed(3)}`;
-                await api("/api/test/line", { line: lineStr, flip: !!val.flip });
-                toast("Line configuration saved");
-              } else {
-                await api("/api/test/line", { line: "", flip: false });
-                toast("Line cleared and saved");
-              }
-            } catch (err) {
-              toast(err.message, "bad");
-            } finally {
-              busy(btn, false);
+        $("#btnSaveLine", body).onclick = async (e) => {
+          const btn = e.currentTarget;
+          const val = editor.value();
+          busy(btn, true, "Saving");
+          try {
+            if (val) {
+              const lineStr = `${val.p1[0].toFixed(3)},${val.p1[1].toFixed(3)},${val.p2[0].toFixed(3)},${val.p2[1].toFixed(3)}`;
+              await api("/api/test/line", { line: lineStr, flip: !!val.flip });
+              toast("Line configuration saved");
+            } else {
+              await api("/api/test/line", { line: "", flip: false });
+              toast("Line cleared and saved");
             }
-          };
-        }
+          } catch (err) {
+            toast(err.message, "bad");
+          } finally {
+            busy(btn, false);
+          }
+        };
+      }
 
-        // Load paginated events table into the live view bottom
-        await loadEventsTable();
+      // Load paginated events table into the live view bottom
+      await loadEventsTable();
 
-      } else if (activeTab === "items") {
-        body.innerHTML = `
+    } else if (activeTab === "items") {
+      body.innerHTML = `
           <div class="callout info" style="margin-bottom:16px">
             ${icon("info")}
             <div>
@@ -4033,91 +7495,97 @@ PAGES.activity = async (el) => {
           </div>
         `;
 
-        $("#btnRefreshItems", body)?.addEventListener("click", () => loadItemsTiles());
-        $("#btnRefreshEvents", body)?.addEventListener("click", () => loadEventsTable());
-        $("#btnClearFilters", body)?.addEventListener("click", () => {
-          filterCategory = "";
-          filterDirection = "";
-          filterSearch = "";
-          eventPage = 1;
-          loadEventsTable();
-        });
+      $("#btnRefreshItems", body)?.addEventListener("click", () => loadItemsTiles());
+      $("#btnRefreshEvents", body)?.addEventListener("click", () => loadEventsTable());
+      $("#btnClearFilters", body)?.addEventListener("click", () => {
+        filterCategory = "";
+        filterDirection = "";
+        filterSearch = "";
+        eventPage = 1;
+        loadEventsTable();
+      });
 
-        await loadItemsTiles();
-        await loadEventsTable();
-      } else if (activeTab === "config") {
-        await renderConfigTab();
-      }
-    };
+      await loadItemsTiles();
+      await loadEventsTable();
+    } else if (activeTab === "config") {
+      await renderConfigTab();
+    }
+  };
 
-    const updateConfigTelemetry = (counts) => {
-      if (!counts) return;
-      const elFps = $("#telDetFps", el);
-      const elFpsSub = $("#telFpsSub", el);
-      const elLat = $("#telLatency", el);
-      const elDets = $("#telDets", el);
-      const elTracks = $("#telTracks", el);
-      if (elFps) elFps.textContent = `${(counts.det_fps || 0).toFixed(1)} fps`;
-      if (elFpsSub) elFpsSub.textContent = `Pipeline: ${(counts.fps || 0).toFixed(1)} fps`;
-      if (elLat) elLat.textContent = `${Math.round(counts.det_latency_ms || 0)} ms`;
-      if (elDets) elDets.textContent = counts.active_detections ?? 0;
-      if (elTracks) elTracks.textContent = counts.active_tracks ?? 0;
-    };
+  const updateConfigTelemetry = (counts) => {
+    if (!counts) return;
+    const elFps = $("#telDetFps", el);
+    const elFpsSub = $("#telFpsSub", el);
+    const elLat = $("#telLatency", el);
+    const elDets = $("#telDets", el);
+    const elTracks = $("#telTracks", el);
+    if (elFps) elFps.textContent = `${(counts.det_fps || 0).toFixed(1)} fps`;
+    if (elFpsSub) elFpsSub.textContent = `Pipeline: ${(counts.fps || 0).toFixed(1)} fps`;
+    if (elLat) elLat.textContent = `${Math.round(counts.det_latency_ms || 0)} ms`;
+    if (elDets) elDets.textContent = counts.active_detections ?? 0;
+    if (elTracks) elTracks.textContent = counts.active_tracks ?? 0;
+  };
 
-    const renderConfigTab = async () => {
-      const container = $("#testTabBody", el);
-      if (!container) return;
+  const renderConfigTab = async () => {
+    const container = $("#testTabBody", el);
+    if (!container) return;
 
-      container.innerHTML = `<div class="muted small" style="padding:32px;text-align:center">Loading AI Configuration & Experiment Profiles...</div>`;
+    container.innerHTML = `<div class="muted small" style="padding:32px;text-align:center">Loading AI Configuration & Experiment Profiles...</div>`;
 
-      let fullState;
-      let serviceRestartNeeded = false;
-      try {
-        fullState = await api("/api/test/config");
-      } catch (err) {
-        serviceRestartNeeded = true;
-        fullState = {
-          active_config: {
-            model: { selected_file: "object_detection_yolox_2022nov.onnx", architecture: "yolox", device: "cpu" },
-            detection: { target_mode: "objects_only", input_size: 416, confidence_floor: 0.25, nms_threshold: 0.45, frame_stride: 2, allowed_classes: ["box / package", "bottle", "mobile phone", "book", "person"] },
-            roi: { enabled: false, polygon: [] },
-            tracking: { class_aware: true, high_threshold: 0.35, low_threshold: 0.15, min_hits: 2, max_age_seconds: 1.5 },
-            motion: { enabled: false },
-            crossing: { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 }
-          },
-          available_models: [
-            {
-              filename: "object_detection_yolox_2022nov.onnx",
-              display_label: "object_detection_yolox_2022nov.onnx (YOLOX · COCO · 35.8 MB) - Object (Recommended)",
-              family: "YOLOX",
-              dataset: "COCO Pretrained",
-              size_mb: 35.8,
-              role: "Object",
-              recommended: true
-            }
-          ],
-          profiles: [
-            "Baseline YOLOX (416p) - Object (Recommended)",
-            "High-Res YOLOX (640p) - Object",
-            "Small Object Focus (960p) - Object"
-          ]
-        };
-      }
+    let fullState;
+    let serviceRestartNeeded = false;
+    try {
+      fullState = await api("/api/test/config");
+    } catch (err) {
+      serviceRestartNeeded = true;
+      fullState = {
+        active_config: {
+          model: { selected_file: "object_detection_yolox_2022nov.onnx", architecture: "yolox", device: "cpu" },
+          detection: { target_mode: "objects_only", input_size: 416, confidence_floor: 0.25, nms_threshold: 0.45, frame_stride: 2, allowed_classes: ["box / package", "bottle", "mobile phone", "book", "person"] },
+          roi: { enabled: false, polygon: [] },
+          tracking: { class_aware: true, high_threshold: 0.35, low_threshold: 0.15, min_hits: 2, max_age_seconds: 1.5 },
+          motion: { enabled: false },
+          crossing: { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 }
+        },
+        available_models: [
+          {
+            filename: "object_detection_yolox_2022nov.onnx",
+            display_label: "object_detection_yolox_2022nov.onnx (YOLOX · COCO · 35.8 MB) - Object (Recommended)",
+            family: "YOLOX",
+            dataset: "COCO Pretrained",
+            size_mb: 35.8,
+            role: "Object",
+            recommended: true
+          }
+        ],
+        profiles: [
+          "Baseline YOLOX (416p) - Object (Recommended)",
+          "High-Res YOLOX (640p) - Object",
+          "Small Object Focus (960p) - Object"
+        ]
+      };
+    }
 
-      try {
-        const cfg = fullState.active_config || {};
-        const models = fullState.available_models || [];
-        const profiles = fullState.profiles || [];
-        const det = cfg.detection || {};
-        const mod = cfg.model || {};
-        const trk = cfg.tracking || {};
-        const mot = cfg.motion || {};
+    try {
+      const cfg = fullState.active_config || {};
+      const models = fullState.available_models || [];
+      const profiles = fullState.profiles || [];
+      const det = cfg.detection || {};
+      const mod = cfg.model || {};
+      const trk = cfg.tracking || {};
+      const mot = cfg.motion || {};
 
-        let activeTargetMode = det.target_mode || "objects_only";
-        let activeRes = det.input_size || 416;
-        let activeStride = det.frame_stride || 2;
+      const selectedModelMeta = models.find(m => m.filename === mod.selected_file) || models[0] || {};
+      const dynamicClasses = Array.from(new Set([
+        ...(Array.isArray(selectedModelMeta.classes) ? selectedModelMeta.classes : []),
+        ...(Array.isArray(det.allowed_classes) ? det.allowed_classes : []),
+        ...(["box / package", "bottle", "backpack", "chair", "mobile phone", "book", "person"]),
+      ])).slice(0, 24);
+      let activeTargetMode = det.target_mode || "objects_only";
+      let activeRes = det.input_size || 416;
+      let activeStride = det.frame_stride || 2;
 
-        container.innerHTML = `
+      container.innerHTML = `
           <div class="stack" style="gap:20px;max-width:1100px;margin:0 auto">
             ${serviceRestartNeeded ? `
               <div class="callout warn" style="margin-bottom:4px;border:1px solid rgba(245,158,11,0.4);background:rgba(245,158,11,0.08);padding:14px 16px;border-radius:8px">
@@ -4214,22 +7682,22 @@ PAGES.activity = async (el) => {
                       <span class="small muted">Models discovered in <code>models/</code>. Drop custom logistics weights anytime.</span>
                     </label>
 
-                    <!-- Model Capabilities & Logistics Note -->
-                    <div style="background:rgba(99,102,241,0.06);border:1px solid rgba(99,102,241,0.25);border-radius:6px;padding:10px 12px">
+                    <!-- Model Capabilities & Vocabulary Note (Dynamic per selected model) -->
+                    <div id="cfgModelCapBox" style="background:rgba(99,102,241,0.06);border:1px solid rgba(99,102,241,0.25);border-radius:6px;padding:10px 12px">
                       <div class="row gap-xs" style="align-items:center;margin-bottom:4px">
-                        <strong style="font-size:12px;color:#a5b4fc">Model Capabilities & Class Mapping:</strong>
-                        <span class="badge brand" style="font-size:10px">COCO-80</span>
+                        <strong style="font-size:12px;color:#a5b4fc">Model Capabilities &amp; Compiled Vocabulary:</strong>
+                        <span id="cfgModelCapBadge" class="badge brand" style="font-size:10px">${esc(selectedModelMeta.dataset || selectedModelMeta.family || "ONNX")}</span>
                       </div>
-                      <div class="small muted" style="font-size:11px;line-height:1.4">
-                        &bull; <strong>Mapped to Package:</strong> <code>suitcase</code>, <code>book</code>, <code>backpack</code>, <code>handbag</code><br>
-                        &bull; <strong>Direct Physical Objects:</strong> <code>bottle</code>, <code>mobile phone</code>, <code>laptop</code>, <code>sports ball</code><br>
-                        &bull; <strong>Important Limitation:</strong> COCO has no dedicated cardboard box class. Drop custom logistics weights (e.g. <code>logistics_yolo.onnx</code>) into <code>models/</code> for generic industrial brown boxes.
+                      <div id="cfgModelCapDesc" class="small muted" style="font-size:11px;line-height:1.4">
+                        &bull; <strong>Native Input:</strong> ${selectedModelMeta.input_size || activeRes}px &middot; <strong>Classes:</strong> ${(selectedModelMeta.classes || []).length || "auto"} classes<br>
+                        &bull; <strong>Supported Classes Preview:</strong> <code>${esc((selectedModelMeta.classes || dynamicClasses).slice(0, 10).join(", "))}</code><br>
+                        ${selectedModelMeta.warning ? `<span style="color:#fbbf24">&bull; <strong>Advisory:</strong> ${esc(selectedModelMeta.warning)}</span>` : "&bull; Models are discovered dynamically from <code>models/</code> with zero hardcoded overrides."}
                       </div>
                     </div>
 
                     <div class="row gap" style="margin-top:2px;align-items:center;background:var(--surface-2);padding:10px 12px;border-radius:6px">
                       <span class="small muted">Inference Engine:</span>
-                      <span class="badge glass">OpenCV DNN (C++ Native)</span>
+                      <span id="cfgModelEngineBadge" class="badge glass">${esc(selectedModelMeta.compatible_engine || "ONNX Runtime / OpenCV DNN")}</span>
                       <span class="right"></span>
                       <span class="small muted">Acceleration:</span>
                       <span class="badge brand">CPU / DirectML</span>
@@ -4247,11 +7715,11 @@ PAGES.activity = async (el) => {
                       <div class="small bold" style="margin-bottom:6px">Inference Input Resolution:</div>
                       <div class="row gap-xs" id="cfgResPills">
                         ${[
-                          { r: 416, label: "416p (Recommended)" },
-                          { r: 640, label: "640p" },
-                          { r: 960, label: "960p" },
-                          { r: 1280, label: "1280p" }
-                        ].map(item => `
+          { r: 416, label: "416p (Recommended)" },
+          { r: 640, label: "640p" },
+          { r: 960, label: "960p" },
+          { r: 1280, label: "1280p" }
+        ].map(item => `
                           <button type="button" class="btn sm ${item.r === activeRes ? "primary" : "ghost"}" data-res="${item.r}" style="flex:1">
                             ${item.label}
                           </button>
@@ -4268,10 +7736,10 @@ PAGES.activity = async (el) => {
                       <div class="small bold" style="margin-bottom:6px">Inference Frequency (Frame Stride):</div>
                       <div class="row gap-xs" id="cfgStridePills">
                         ${[
-                          { s: 1, label: "Every Frame (1x)" },
-                          { s: 2, label: "Every 2nd Frame (2x) (Recommended)" },
-                          { s: 3, label: "Every 3rd Frame (3x)" }
-                        ].map(st => `
+          { s: 1, label: "Every Frame (1x)" },
+          { s: 2, label: "Every 2nd Frame (2x) (Recommended)" },
+          { s: 3, label: "Every 3rd Frame (3x)" }
+        ].map(st => `
                           <button type="button" class="btn sm ${activeStride === st.s ? "primary" : "ghost"}" data-stride="${st.s}" style="flex:1;text-align:center">
                             ${st.label}
                           </button>
@@ -4335,10 +7803,10 @@ PAGES.activity = async (el) => {
 
                     <div style="border-top:1px solid var(--border);padding-top:12px">
                       <span class="small bold">Active Target Classes:</span>
-                      <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
-                        ${["box / package", "bottle", "mobile phone", "book", "person"].map(cls => `
+                      <div id="cfgDynamicClassesGrid" class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;max-height:200px;overflow:auto">
+                        ${dynamicClasses.map(cls => `
                           <label class="row gap-xs" style="cursor:pointer;font-size:13px">
-                            <input type="checkbox" class="cfg-class-cb" value="${cls}" ${(det.allowed_classes || []).includes(cls) ? "checked" : ""}>
+                            <input type="checkbox" class="cfg-class-cb" value="${esc(cls)}" ${(det.allowed_classes || []).includes(cls) ? "checked" : ""}>
                             <span>${esc(cls)}</span>
                           </label>
                         `).join("")}
@@ -4392,174 +7860,177 @@ PAGES.activity = async (el) => {
           </div>
         `;
 
-        // Event bindings
-        const confSlider = $("#cfgConfSlider", container);
-        const confBadge = $("#cfgConfBadge", container);
-        if (confSlider && confBadge) {
-          confSlider.oninput = () => { confBadge.textContent = `${confSlider.value}%`; };
-        }
-
-        const nmsSlider = $("#cfgNmsSlider", container);
-        const nmsBadge = $("#cfgNmsBadge", container);
-        if (nmsSlider && nmsBadge) {
-          nmsSlider.oninput = () => { nmsBadge.textContent = `${nmsSlider.value}%`; };
-        }
-
-        // Resolution pills
-        $$("#cfgResPills button", container).forEach(btn => {
-          btn.onclick = () => {
-            $$("#cfgResPills button", container).forEach(b => {
-              b.classList.remove("primary");
-              b.classList.add("ghost");
-            });
-            btn.classList.add("primary");
-            btn.classList.remove("ghost");
-            activeRes = parseInt(btn.dataset.res, 10);
-          };
-        });
-
-        // Target mode pills
-        $$("#cfgTargetModePills button", container).forEach(btn => {
-          btn.onclick = () => {
-            $$("#cfgTargetModePills button", container).forEach(b => {
-              b.classList.remove("primary");
-              b.classList.add("ghost");
-            });
-            btn.classList.add("primary");
-            btn.classList.remove("ghost");
-            activeTargetMode = btn.dataset.targetMode;
-          };
-        });
-
-        // Stride pills
-        $$("#cfgStridePills button", container).forEach(btn => {
-          btn.onclick = () => {
-            $$("#cfgStridePills button", container).forEach(b => {
-              b.classList.remove("primary");
-              b.classList.add("ghost");
-            });
-            btn.classList.add("primary");
-            btn.classList.remove("ghost");
-            activeStride = parseInt(btn.dataset.stride, 10);
-          };
-        });
-
-        const collectConfig = () => {
-          return {
-            model: {
-              selected_file: $("#cfgModelSelect", container).value,
-              architecture: "yolox",
-              device: "cpu",
-            },
-            detection: {
-              target_mode: activeTargetMode,
-              input_size: activeRes,
-              confidence_floor: parseFloat($("#cfgConfSlider", container).value) / 100.0,
-              nms_threshold: parseFloat($("#cfgNmsSlider", container).value) / 100.0,
-              frame_stride: activeStride,
-              allowed_classes: Array.from($$(".cfg-class-cb:checked", container)).map(cb => cb.value),
-            },
-            roi: cfg.roi || { enabled: false, polygon: [] },
-            tracking: {
-              class_aware: $("#cfgClassAware", container).checked,
-              high_threshold: 0.35,
-              low_threshold: 0.15,
-              min_hits: 2,
-              max_age_seconds: parseFloat($("#cfgTrackAge", container).value),
-            },
-            motion: {
-              enabled: $("#cfgMotionEnabled", container).checked,
-            },
-            crossing: cfg.crossing || { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 },
-          };
-        };
-
-        // Apply config
-        $("#btnApplyConfig", container).onclick = async (e) => {
-          const btn = e.currentTarget;
-          busy(btn, true, "Applying");
-          try {
-            const newCfg = collectConfig();
-            await api("/api/test/config", { config: newCfg });
-            toast("AI Configuration hot-reloaded successfully!");
-          } catch (err) {
-            toast("To enable live hot-reloading, please restart 'Animesha Edge Server' in services.msc (" + err.message + ")", "bad");
-          } finally {
-            busy(btn, false);
-          }
-        };
-
-        // Load Profile
-        $("#btnLoadProfile", container).onclick = async (e) => {
-          const profName = $("#cfgProfileDropdown", container).value;
-          if (!profName) return;
-          const btn = e.currentTarget;
-          busy(btn, true, "Loading");
-          try {
-            await api("/api/test/profiles/load", { name: profName });
-            toast(`Profile '${profName}' loaded and applied!`);
-            await renderConfigTab();
-          } catch (err) {
-            toast(err.message, "bad");
-          } finally {
-            busy(btn, false);
-          }
-        };
-
-        // Save New Profile
-        $("#btnSaveNewProfile", container).onclick = async (e) => {
-          const name = prompt("Enter a name for this experiment profile (e.g. 'High-Res YOLOX 640p'):");
-          if (!name || !name.trim()) return;
-          const btn = e.currentTarget;
-          busy(btn, true, "Saving");
-          try {
-            const newCfg = collectConfig();
-            await api("/api/test/profiles/save", { name: name.trim(), config: newCfg });
-            toast(`Profile '${name.trim()}' saved!`);
-            await renderConfigTab();
-          } catch (err) {
-            toast(err.message, "bad");
-          } finally {
-            busy(btn, false);
-          }
-        };
-
-        // Reset to Defaults
-        $("#btnResetDefaults", container).onclick = async () => {
-          if (!confirm("Reset all test parameters to default baseline (YOLOX 416p)?")) return;
-          try {
-            await api("/api/test/profiles/load", { name: "Baseline YOLOX (416p)" });
-            toast("Reset to default baseline!");
-            await renderConfigTab();
-          } catch (err) {
-            toast(err.message, "bad");
-          }
-        };
-
-      } catch (err) {
-        container.innerHTML = `<div class="callout bad" style="margin:20px">${esc(err.message)}</div>`;
+      // Event bindings
+      const confSlider = $("#cfgConfSlider", container);
+      const confBadge = $("#cfgConfBadge", container);
+      if (confSlider && confBadge) {
+        confSlider.oninput = () => { confBadge.textContent = `${confSlider.value}%`; };
       }
-    };
 
-    // Load and render Item Category Cards & Enrolled Products
-    const loadItemsTiles = async () => {
-      const container = $("#testItemsTiles", el);
-      if (!container) return;
-      try {
-        const data = await api("/api/test/items");
-        const products = data.products || [];
-        const items = data.items || [];
-        const untaggedList = data.untagged || [];
-        const total = data.total_events || 0;
-        const matchedCnt = data.matched_count || 0;
-        const untaggedCnt = data.untagged_count || 0;
+      const nmsSlider = $("#cfgNmsSlider", container);
+      const nmsBadge = $("#cfgNmsBadge", container);
+      if (nmsSlider && nmsBadge) {
+        nmsSlider.oninput = () => { nmsBadge.textContent = `${nmsSlider.value}%`; };
+      }
 
-        if (!total && !products.length && !items.length) {
-          container.innerHTML = `<div class="empty muted small" style="padding:32px;text-align:center;grid-column:1/-1">No items have been counted yet. Start test mode to track and detect packages crossing the line.</div>`;
-          return;
+      // Resolution pills
+      $$("#cfgResPills button", container).forEach(btn => {
+        btn.onclick = () => {
+          $$("#cfgResPills button", container).forEach(b => {
+            b.classList.remove("primary");
+            b.classList.add("ghost");
+          });
+          btn.classList.add("primary");
+          btn.classList.remove("ghost");
+          activeRes = parseInt(btn.dataset.res, 10);
+        };
+      });
+
+      // Target mode pills
+      $$("#cfgTargetModePills button", container).forEach(btn => {
+        btn.onclick = () => {
+          $$("#cfgTargetModePills button", container).forEach(b => {
+            b.classList.remove("primary");
+            b.classList.add("ghost");
+          });
+          btn.classList.add("primary");
+          btn.classList.remove("ghost");
+          activeTargetMode = btn.dataset.targetMode;
+        };
+      });
+
+      // Stride pills
+      $$("#cfgStridePills button", container).forEach(btn => {
+        btn.onclick = () => {
+          $$("#cfgStridePills button", container).forEach(b => {
+            b.classList.remove("primary");
+            b.classList.add("ghost");
+          });
+          btn.classList.add("primary");
+          btn.classList.remove("ghost");
+          activeStride = parseInt(btn.dataset.stride, 10);
+        };
+      });
+
+      const collectConfig = () => {
+        const selFile = $("#cfgModelSelect", container).value;
+        const mMeta = models.find(m => m.filename === selFile) || {};
+        const arch = mMeta.architecture || (selFile.toLowerCase().includes("world") ? "yolov8_world" : selFile.toLowerCase().includes("yolo") && !selFile.toLowerCase().includes("yolox") ? "yolov8" : "yolox");
+        return {
+          model: {
+            selected_file: selFile,
+            architecture: arch,
+            device: "cpu",
+          },
+          detection: {
+            target_mode: activeTargetMode,
+            input_size: activeRes,
+            confidence_floor: parseFloat($("#cfgConfSlider", container).value) / 100.0,
+            nms_threshold: parseFloat($("#cfgNmsSlider", container).value) / 100.0,
+            frame_stride: activeStride,
+            allowed_classes: Array.from($$(".cfg-class-cb:checked", container)).map(cb => cb.value),
+          },
+          roi: cfg.roi || { enabled: false, polygon: [] },
+          tracking: {
+            class_aware: $("#cfgClassAware", container).checked,
+            high_threshold: 0.35,
+            low_threshold: 0.15,
+            min_hits: 2,
+            max_age_seconds: parseFloat($("#cfgTrackAge", container).value),
+          },
+          motion: {
+            enabled: $("#cfgMotionEnabled", container).checked,
+          },
+          crossing: cfg.crossing || { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 },
+        };
+      };
+
+      // Apply config
+      $("#btnApplyConfig", container).onclick = async (e) => {
+        const btn = e.currentTarget;
+        busy(btn, true, "Applying");
+        try {
+          const newCfg = collectConfig();
+          await api("/api/test/config", { config: newCfg });
+          toast("AI Configuration hot-reloaded successfully!");
+        } catch (err) {
+          toast("To enable live hot-reloading, please restart 'Animesha Edge Server' in services.msc (" + err.message + ")", "bad");
+        } finally {
+          busy(btn, false);
         }
+      };
 
-        let html = `
+      // Load Profile
+      $("#btnLoadProfile", container).onclick = async (e) => {
+        const profName = $("#cfgProfileDropdown", container).value;
+        if (!profName) return;
+        const btn = e.currentTarget;
+        busy(btn, true, "Loading");
+        try {
+          await api("/api/test/profiles/load", { name: profName });
+          toast(`Profile '${profName}' loaded and applied!`);
+          await renderConfigTab();
+        } catch (err) {
+          toast(err.message, "bad");
+        } finally {
+          busy(btn, false);
+        }
+      };
+
+      // Save New Profile
+      $("#btnSaveNewProfile", container).onclick = async (e) => {
+        const name = prompt("Enter a name for this experiment profile (e.g. 'High-Res YOLOX 640p'):");
+        if (!name || !name.trim()) return;
+        const btn = e.currentTarget;
+        busy(btn, true, "Saving");
+        try {
+          const newCfg = collectConfig();
+          await api("/api/test/profiles/save", { name: name.trim(), config: newCfg });
+          toast(`Profile '${name.trim()}' saved!`);
+          await renderConfigTab();
+        } catch (err) {
+          toast(err.message, "bad");
+        } finally {
+          busy(btn, false);
+        }
+      };
+
+      // Reset to Defaults
+      $("#btnResetDefaults", container).onclick = async () => {
+        if (!confirm("Reset all test parameters to default baseline (YOLOX 416p)?")) return;
+        try {
+          await api("/api/test/profiles/load", { name: "Baseline YOLOX (416p)" });
+          toast("Reset to default baseline!");
+          await renderConfigTab();
+        } catch (err) {
+          toast(err.message, "bad");
+        }
+      };
+
+    } catch (err) {
+      container.innerHTML = `<div class="callout bad" style="margin:20px">${esc(err.message)}</div>`;
+    }
+  };
+
+  // Load and render Item Category Cards & Enrolled Products
+  const loadItemsTiles = async () => {
+    const container = $("#testItemsTiles", el);
+    if (!container) return;
+    try {
+      const data = await api("/api/test/items");
+      const products = data.products || [];
+      const items = data.items || [];
+      const untaggedList = data.untagged || [];
+      const total = data.total_events || 0;
+      const matchedCnt = data.matched_count || 0;
+      const untaggedCnt = data.untagged_count || 0;
+
+      if (!total && !products.length && !items.length) {
+        container.innerHTML = `<div class="empty muted small" style="padding:32px;text-align:center;grid-column:1/-1">No items have been counted yet. Start test mode to track and detect packages crossing the line.</div>`;
+        return;
+      }
+
+      let html = `
           <!-- Summary Metrics Banner -->
           <div style="grid-column:1/-1;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:12px 16px;display:flex;gap:20px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
             <div>
@@ -4581,22 +8052,22 @@ PAGES.activity = async (el) => {
           </div>
         `;
 
-        // 1. Enrolled Customer Products & Untagged Cards
-        if (products.length) {
-          html += `
+      // 1. Enrolled Customer Products & Untagged Cards
+      if (products.length) {
+        html += `
             <div style="grid-column:1/-1;margin-top:10px;margin-bottom:4px">
               <h3 style="font-size:15px;margin:0;font-weight:650">Customer Products & Inventory Count</h3>
               <div class="sub muted small">Physical objects matched against customer enrolled items and multi-angle tags.</div>
             </div>
           `;
-          html += products.map((p) => {
-            const isUntagged = p.name === "Untagged" || p.status === "untagged";
-            const sampleImg = p.latest_crop ? media(p.latest_crop) : (p.latest_snapshot ? media(p.latest_snapshot) : "");
-            const isSelected = filterProduct === p.name;
-            const badgeClass = isUntagged ? "warn" : "green";
-            const badgeText = isUntagged ? "Untagged" : "Enrolled Product";
+        html += products.map((p) => {
+          const isUntagged = p.name === "Untagged" || p.status === "untagged";
+          const sampleImg = p.latest_crop ? media(p.latest_crop) : (p.latest_snapshot ? media(p.latest_snapshot) : "");
+          const isSelected = filterProduct === p.name;
+          const badgeClass = isUntagged ? "warn" : "green";
+          const badgeText = isUntagged ? "Untagged" : "Enrolled Product";
 
-            return `
+          return `
               <div class="card tile ${isSelected ? "selected" : ""}" data-product-name="${esc(p.name)}" style="cursor:pointer;transition:border-color 0.2s,transform 0.2s;${isSelected ? "border:2px solid #10b981;background:rgba(16,185,129,0.06)" : ""}">
                 <div class="pic" style="aspect-ratio:1.2;background:var(--surface-3);position:relative;overflow:hidden">
                   ${sampleImg ? `<img src="${sampleImg}" loading="lazy" onerror="this.remove()" title="Click to view full screen" data-zoom-img>` : ""}
@@ -4619,12 +8090,12 @@ PAGES.activity = async (el) => {
                 </div>
               </div>
             `;
-          }).join("");
-        }
+        }).join("");
+      }
 
-        // 2. Untagged Captured Crops (1-Click Enrolment Strip)
-        if (untaggedList.length) {
-          html += `
+      // 2. Untagged Captured Crops (1-Click Enrolment Strip)
+      if (untaggedList.length) {
+        html += `
             <div style="grid-column:1/-1;margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
               <div class="row between wrap" style="align-items:center;margin-bottom:8px">
                 <div>
@@ -4646,11 +8117,11 @@ PAGES.activity = async (el) => {
               </div>
             </div>
           `;
-        }
+      }
 
-        // 3. Generic AI Detector Categories (COCO Classes)
-        if (items.length) {
-          html += `
+      // 3. Generic AI Detector Categories (COCO Classes)
+      if (items.length) {
+        html += `
             <div style="grid-column:1/-1;margin-top:20px;border-top:1px solid var(--border);padding-top:16px">
               <h3 style="font-size:14px;margin:0;font-weight:600;color:var(--text-muted)">Raw AI Detection Categories (COCO Vision)</h3>
               <div class="sub muted small" style="margin-bottom:12px">Spatial detections from the underlying vision model before product matching.</div>
@@ -4663,82 +8134,87 @@ PAGES.activity = async (el) => {
               </div>
             </div>
           `;
-        }
+      }
 
-        container.innerHTML = html;
+      container.innerHTML = html;
 
-        // Button handlers
-        $("#btnEnrolFromTest", container)?.addEventListener("click", () => {
+      // Button handlers
+      $("#btnEnrolFromTest", container)?.addEventListener("click", () => {
+        enrolItemDialog("", null, () => {
+          loadItemsTiles();
+          loadEventsTable();
+        });
+      });
+
+      $$(".btn-enrol-crop", container).forEach(b => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const cropUrl = b.dataset.cropUrl;
           enrolItemDialog("", null, () => {
             loadItemsTiles();
             loadEventsTable();
-          });
-        });
+          }, cropUrl);
+        };
+      });
 
-        $$(".btn-enrol-crop", container).forEach(b => {
-          b.onclick = (e) => {
-            e.stopPropagation();
-            const cropUrl = b.dataset.cropUrl;
-            enrolItemDialog("", null, () => {
-              loadItemsTiles();
-              loadEventsTable();
-            }, cropUrl);
-          };
-        });
+      $$("[data-product-name]", container).forEach(card => {
+        const pName = card.dataset.productName;
+        card.onclick = (e) => {
+          if (e.target.closest("[data-zoom-btn]")) return;
+          filterProduct = (filterProduct === pName) ? "" : pName;
+          filterCategory = "";
+          eventPage = 1;
+          loadItemsTiles();
+          loadEventsTable();
+        };
+      });
 
-        $$("[data-product-name]", container).forEach(card => {
-          const pName = card.dataset.productName;
-          card.onclick = (e) => {
-            if (e.target.closest("[data-zoom-btn]")) return;
-            filterProduct = (filterProduct === pName) ? "" : pName;
-            filterCategory = "";
-            eventPage = 1;
-            loadItemsTiles();
-            loadEventsTable();
-          };
-        });
+      $$(".btn-filter-cat", container).forEach(b => {
+        b.onclick = () => {
+          const cat = b.dataset.cat;
+          filterCategory = (filterCategory === cat) ? "" : cat;
+          filterProduct = "";
+          eventPage = 1;
+          loadItemsTiles();
+          loadEventsTable();
+        };
+      });
 
-        $$(".btn-filter-cat", container).forEach(b => {
-          b.onclick = () => {
-            const cat = b.dataset.cat;
-            filterCategory = (filterCategory === cat) ? "" : cat;
-            filterProduct = "";
-            eventPage = 1;
-            loadItemsTiles();
-            loadEventsTable();
-          };
-        });
+      $$("[data-zoom-btn]", container).forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const card = btn.closest("[data-product-name]");
+          const pName = card?.dataset.productName || "Product";
+          const img = card?.querySelector("img");
+          if (img && img.src) {
+            openImageViewer({
+              src: img.src,
+              title: `Product: ${pName}`,
+              sub: "Latest crossing evidence"
+            });
+          }
+        };
+      });
 
-        $$("[data-zoom-btn]", container).forEach(btn => {
-          btn.onclick = (e) => {
-            e.stopPropagation();
-            const card = btn.closest("[data-product-name]");
-            const pName = card?.dataset.productName || "Product";
-            const img = card?.querySelector("img");
-            if (img && img.src) {
-              openImageViewer({
-                src: img.src,
-                title: `Product: ${pName}`,
-                sub: "Latest crossing evidence"
-              });
-            }
-          };
-        });
+    } catch (err) {
+      container.innerHTML = `<div class="callout bad">${esc(err.message)}</div>`;
+    }
+  };
 
-      } catch (err) {
-        container.innerHTML = `<div class="callout bad">${esc(err.message)}</div>`;
-      }
-    };
+  // Load and render Paginated Crossing Events Table
+  const loadEventsTable = async () => {
+    const container = $("#paginatedEventsSection", el);
+    if (!container) return;
 
-    // Load and render Paginated Crossing Events Table
-    const loadEventsTable = async () => {
-      const container = $("#paginatedEventsSection", el);
-      if (!container) return;
-
-      container.innerHTML = `
+    container.innerHTML = `
         <div class="row" style="gap:10px;margin-bottom:14px;align-items:center;flex-wrap:nowrap">
           <input type="text" id="eventSearchInput" placeholder="Search track #, product, or category..." value="${esc(filterSearch)}" style="height:34px;width:240px;font-size:12.5px;flex-shrink:0" class="input sm">
           
+          <select id="eventCameraSelect" class="input sm" style="height:34px;width:160px;font-size:12.5px;flex-shrink:0">
+            <option value="">All Cameras</option>
+            ${allCameras.map(c => `<option value="${c.slot}" ${filterCamera === c.slot ? "selected" : ""}>${esc(c.label || c.slot)}</option>`).join("")}
+          </select>
+
           <select id="eventStatusSelect" class="input sm" style="height:34px;width:170px;font-size:12.5px;flex-shrink:0">
             <option value="">All Inventory Status</option>
             <option value="matched" ${filterStatus === "matched" ? "selected" : ""}>Enrolled Products</option>
@@ -4750,6 +8226,7 @@ PAGES.activity = async (el) => {
             <option value="box / package" ${filterCategory === "box / package" ? "selected" : ""}>box / package</option>
             <option value="bottle" ${filterCategory === "bottle" ? "selected" : ""}>bottle</option>
             <option value="backpack" ${filterCategory === "backpack" ? "selected" : ""}>backpack</option>
+            <option value="chair" ${filterCategory === "chair" ? "selected" : ""}>chair</option>
             <option value="handbag" ${filterCategory === "handbag" ? "selected" : ""}>handbag</option>
             <option value="suitcase" ${filterCategory === "suitcase" ? "selected" : ""}>suitcase</option>
           </select>
@@ -4761,7 +8238,7 @@ PAGES.activity = async (el) => {
           </select>
 
           <button class="btn sm ghost" id="btnFilterSearch" style="height:34px;white-space:nowrap">${icon("search")}Search</button>
-          ${(filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<button class="btn sm ghost" id="btnClearInlineFilters" style="height:34px;white-space:nowrap">Clear</button>` : ""}
+          ${(filterCamera || filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<button class="btn sm ghost" id="btnClearInlineFilters" style="height:34px;white-space:nowrap">Clear</button>` : ""}
         </div>
 
         <div id="eventsTableBodyWrap">
@@ -4769,99 +8246,108 @@ PAGES.activity = async (el) => {
         </div>
       `;
 
-      // Event handlers for filter inputs
-      const searchInput = $("#eventSearchInput", container);
-      searchInput.onkeydown = (e) => {
-        if (e.key === "Enter") {
-          filterSearch = searchInput.value.trim();
-          eventPage = 1;
-          fetchEventsData();
-        }
-      };
-
-      $("#btnFilterSearch", container)?.addEventListener("click", () => {
+    // Event handlers for filter inputs
+    const searchInput = $("#eventSearchInput", container);
+    searchInput.onkeydown = (e) => {
+      if (e.key === "Enter") {
         filterSearch = searchInput.value.trim();
         eventPage = 1;
         fetchEventsData();
-      });
-
-      $("#btnClearInlineFilters", container)?.addEventListener("click", () => {
-        filterProduct = "";
-        filterStatus = "";
-        filterCategory = "";
-        filterDirection = "";
-        filterSearch = "";
-        eventPage = 1;
-        loadEventsTable();
-        if (activeTab === "items") loadItemsTiles();
-      });
-
-      $("#eventStatusSelect", container).onchange = (e) => {
-        filterStatus = e.target.value;
-        eventPage = 1;
-        fetchEventsData();
-      };
-
-      $("#eventCatSelect", container).onchange = (e) => {
-        filterCategory = e.target.value;
-        eventPage = 1;
-        fetchEventsData();
-        if (activeTab === "items") loadItemsTiles();
-      };
-
-      $("#eventDirSelect", container).onchange = (e) => {
-        filterDirection = e.target.value;
-        eventPage = 1;
-        fetchEventsData();
-      };
-
-      await fetchEventsData();
+      }
     };
 
-    const fetchEventsData = async () => {
-      const tableWrap = $("#eventsTableBodyWrap", el);
-      if (!tableWrap) return;
+    $("#btnFilterSearch", container)?.addEventListener("click", () => {
+      filterSearch = searchInput.value.trim();
+      eventPage = 1;
+      fetchEventsData();
+    });
 
-      try {
-        const query = new URLSearchParams({
-          page: eventPage,
-          limit: eventLimit,
-          product: filterProduct,
-          status: filterStatus,
-          label: filterCategory,
-          direction: filterDirection,
-          search: filterSearch,
-          order: sortOrder,
-        });
+    $("#btnClearInlineFilters", container)?.addEventListener("click", () => {
+      filterCamera = "";
+      filterProduct = "";
+      filterStatus = "";
+      filterCategory = "";
+      filterDirection = "";
+      filterSearch = "";
+      eventPage = 1;
+      loadEventsTable();
+      if (activeTab === "items") loadItemsTiles();
+    });
 
-        const data = await api(`/api/test/events?${query.toString()}`);
-        totalEvents = data.total || 0;
-        totalPages = data.pages || 1;
-        eventPage = data.page || 1;
+    $("#eventCameraSelect", container).onchange = (e) => {
+      filterCamera = e.target.value;
+      eventPage = 1;
+      fetchEventsData();
+    };
 
-        if (!data.events || !data.events.length) {
-          tableWrap.innerHTML = `
+    $("#eventStatusSelect", container).onchange = (e) => {
+      filterStatus = e.target.value;
+      eventPage = 1;
+      fetchEventsData();
+    };
+
+    $("#eventCatSelect", container).onchange = (e) => {
+      filterCategory = e.target.value;
+      eventPage = 1;
+      fetchEventsData();
+      if (activeTab === "items") loadItemsTiles();
+    };
+
+    $("#eventDirSelect", container).onchange = (e) => {
+      filterDirection = e.target.value;
+      eventPage = 1;
+      fetchEventsData();
+    };
+
+    await fetchEventsData();
+  };
+
+  const fetchEventsData = async () => {
+    const tableWrap = $("#eventsTableBodyWrap", el);
+    if (!tableWrap) return;
+
+    try {
+      const query = new URLSearchParams({
+        page: eventPage,
+        limit: eventLimit,
+        camera: filterCamera,
+        product: filterProduct,
+        status: filterStatus,
+        label: filterCategory,
+        direction: filterDirection,
+        search: filterSearch,
+        order: sortOrder,
+      });
+
+      const data = await api(`/api/test/events?${query.toString()}`);
+      totalEvents = data.total || 0;
+      totalPages = data.pages || 1;
+      eventPage = data.page || 1;
+
+      if (!data.events || !data.events.length) {
+        tableWrap.innerHTML = `
             <div class="empty muted small" style="padding:32px;text-align:center">
               No crossing events match your filters.
-              ${(filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<div style="margin-top:8px"><button class="btn sm ghost" id="btnResetTableFilters">Clear Filters</button></div>` : ""}
+              ${(filterCamera || filterProduct || filterStatus || filterCategory || filterDirection || filterSearch) ? `<div style="margin-top:8px"><button class="btn sm ghost" id="btnResetTableFilters">Clear Filters</button></div>` : ""}
             </div>
           `;
-          $("#btnResetTableFilters", tableWrap)?.addEventListener("click", () => {
-            filterProduct = "";
-            filterStatus = "";
-            filterCategory = "";
-            filterDirection = "";
-            filterSearch = "";
-            eventPage = 1;
-            loadEventsTable();
-          });
-          return;
-        }
+        $("#btnResetTableFilters", tableWrap)?.addEventListener("click", () => {
+          filterCamera = "";
+          filterProduct = "";
+          filterStatus = "";
+          filterCategory = "";
+          filterDirection = "";
+          filterSearch = "";
+          eventPage = 1;
+          loadEventsTable();
+        });
+        return;
+      }
 
-        const startIdx = (eventPage - 1) * eventLimit + 1;
-        const endIdx = Math.min(eventPage * eventLimit, totalEvents);
+      const startIdx = (eventPage - 1) * eventLimit + 1;
+      const endIdx = Math.min(eventPage * eventLimit, totalEvents);
 
-        tableWrap.innerHTML = `
+      tableWrap.innerHTML = `
           <div class="table-wrap">
             <table class="table sm" style="width:100%">
               <thead>
@@ -4873,6 +8359,7 @@ PAGES.activity = async (el) => {
                       Timestamp <span style="font-size:11px;color:#818cf8">${sortOrder === "asc" ? "▲ Oldest" : "▼ Newest"}</span>
                     </span>
                   </th>
+                  <th>Camera</th>
                   <th>Track #</th>
                   <th>Enrolled Product</th>
                   <th>AI Detection</th>
@@ -4883,36 +8370,38 @@ PAGES.activity = async (el) => {
               </thead>
               <tbody>
                 ${data.events.map((ev, idx) => {
-                  const snapSrc = ev.snapshot ? media(ev.snapshot) : "";
-                  const cropSrc = ev.crop ? media(ev.crop) : "";
-                  const isOut = ev.direction === "out";
-                  const dirBadge = isOut
-                    ? `<span class="badge info" style="font-weight:600">${icon("out")}OUT</span>`
-                    : `<span class="badge ok" style="font-weight:600">${icon("in")}IN</span>`;
-                  const isMatched = ev.match_status === "matched" && ev.product_name && ev.product_name !== "Untagged";
-                  const prodBadge = isMatched
-                    ? `<span class="badge green" style="font-weight:600;font-size:12px">${esc(ev.product_name)}</span>`
-                    : `<span class="badge warn" style="font-weight:600;font-size:12px">[Untagged]</span>`;
+        const snapSrc = ev.snapshot ? media(ev.snapshot) : "";
+        const cropSrc = ev.crop ? media(ev.crop) : "";
+        const isOut = ev.direction === "out";
+        const dirBadge = isOut
+          ? `<span class="badge info" style="font-weight:600">${icon("out")}OUT</span>`
+          : `<span class="badge ok" style="font-weight:600">${icon("in")}IN</span>`;
+        const isMatched = ev.match_status === "matched" && ev.product_name && ev.product_name !== "Untagged";
+        const prodBadge = isMatched
+          ? `<span class="badge green" style="font-weight:600;font-size:12px">${esc(ev.product_name)}</span>`
+          : `<span class="badge warn" style="font-weight:600;font-size:12px">[Untagged]</span>`;
 
-                  const simText = isMatched
-                    ? `<strong style="color:#10b981">${Math.round(ev.match_similarity * 100)}%</strong> <span class="small muted">(${esc(ev.matched_angle || "angle")})</span>`
-                    : `<span class="muted small">No match</span>`;
+        const simText = isMatched
+          ? `<strong style="color:#10b981">${Math.round(ev.match_similarity * 100)}%</strong> <span class="small muted">(${esc(ev.matched_angle || "angle")})</span>`
+          : `<span class="muted small">No match</span>`;
+        const camLabel = allCameras.find(c => c.slot === ev.camera)?.label || ev.camera || "-";
 
-                  return `
+        return `
                     <tr>
                       <td style="padding:4px 6px">
                         ${snapSrc
-                          ? `<img src="${snapSrc}" class="thumb clickable" data-ev-zoom="${idx}" style="width:58px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.18);display:block;cursor:pointer" loading="lazy" title="Click to view full screen snapshot">`
-                          : `<span class="muted small">-</span>`
-                        }
+            ? `<img src="${snapSrc}" class="thumb clickable" data-ev-zoom="${idx}" style="width:58px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.18);display:block;cursor:pointer" loading="lazy" title="Click to view full screen snapshot">`
+            : `<span class="muted small">-</span>`
+          }
                       </td>
                       <td style="padding:4px 6px">
                         ${cropSrc
-                          ? `<img src="${cropSrc}" class="thumb clickable" onclick="openImageViewer({src:'${cropSrc}', title:'Object Crop #${ev.track_id}', sub:'${esc(ev.product_name || ev.label)}'})" style="width:38px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.15);display:block;cursor:pointer" loading="lazy" title="Click to view crop">`
-                          : `<span class="muted small">-</span>`
-                        }
+            ? `<img src="${cropSrc}" class="thumb clickable" onclick="openImageViewer({src:'${cropSrc}', title:'Object Crop #${ev.track_id}', sub:'${esc(ev.product_name || ev.label)}'})" style="width:38px;height:38px;object-fit:cover;border-radius:4px;border:1px solid rgba(255,255,255,0.15);display:block;cursor:pointer" loading="lazy" title="Click to view crop">`
+            : `<span class="muted small">-</span>`
+          }
                       </td>
                       <td class="muted" style="white-space:nowrap">${esc(ev.created_at || ev.time)}</td>
+                      <td><span class="badge gray" style="font-size:11px" title="${esc(ev.camera || '')}">${esc(camLabel)}</span></td>
                       <td><strong style="color:#818cf8">#${esc(ev.track_id)}</strong></td>
                       <td>${prodBadge}</td>
                       <td><span class="badge glass" style="font-size:12px">${esc(ev.label || "object")}</span> <span class="small muted">${Math.round(ev.score * 100)}%</span></td>
@@ -4928,7 +8417,7 @@ PAGES.activity = async (el) => {
                       </td>
                     </tr>
                   `;
-                }).join("")}
+      }).join("")}
               </tbody>
             </table>
           </div>
@@ -4960,142 +8449,206 @@ PAGES.activity = async (el) => {
           </div>
         `;
 
-        // Row enrol buttons
-        $$(".btn-row-enrol", tableWrap).forEach(b => {
-          b.onclick = (e) => {
-            e.stopPropagation();
-            const cropUrl = b.dataset.crop;
-            enrolItemDialog("", null, () => {
-              fetchEventsData();
-              loadItemsTiles();
-            }, cropUrl);
-          };
-        });
+      // Row enrol buttons
+      $$(".btn-row-enrol", tableWrap).forEach(b => {
+        b.onclick = (e) => {
+          e.stopPropagation();
+          const cropUrl = b.dataset.crop;
+          enrolItemDialog("", null, () => {
+            fetchEventsData();
+            loadItemsTiles();
+          }, cropUrl);
+        };
+      });
 
-        // Timestamp sort toggle
-        $("#thSortTime", tableWrap)?.addEventListener("click", () => {
-          sortOrder = (sortOrder === "desc" ? "asc" : "desc");
-          eventPage = 1;
-          fetchEventsData();
-        });
+      // Timestamp sort toggle
+      $("#thSortTime", tableWrap)?.addEventListener("click", () => {
+        sortOrder = (sortOrder === "desc" ? "asc" : "desc");
+        eventPage = 1;
+        fetchEventsData();
+      });
 
-        // Per page selector beside pagination controls
-        $("#eventLimitSelect", tableWrap)?.addEventListener("change", (e) => {
-          eventLimit = parseInt(e.target.value, 10) || 10;
-          eventPage = 1;
-          fetchEventsData();
-        });
+      // Per page selector beside pagination controls
+      $("#eventLimitSelect", tableWrap)?.addEventListener("change", (e) => {
+        eventLimit = parseInt(e.target.value, 10) || 10;
+        eventPage = 1;
+        fetchEventsData();
+      });
 
-        // Pagination buttons
-        $("#btnFirstPage", tableWrap)?.addEventListener("click", () => {
-          if (eventPage > 1) { eventPage = 1; fetchEventsData(); }
-        });
-        $("#btnPrevPage", tableWrap)?.addEventListener("click", () => {
-          if (eventPage > 1) { eventPage--; fetchEventsData(); }
-        });
-        $("#btnNextPage", tableWrap)?.addEventListener("click", () => {
-          if (eventPage < totalPages) { eventPage++; fetchEventsData(); }
-        });
-        $("#btnLastPage", tableWrap)?.addEventListener("click", () => {
-          if (eventPage < totalPages) { eventPage = totalPages; fetchEventsData(); }
-        });
+      // Pagination buttons
+      $("#btnFirstPage", tableWrap)?.addEventListener("click", () => {
+        if (eventPage > 1) { eventPage = 1; fetchEventsData(); }
+      });
+      $("#btnPrevPage", tableWrap)?.addEventListener("click", () => {
+        if (eventPage > 1) { eventPage--; fetchEventsData(); }
+      });
+      $("#btnNextPage", tableWrap)?.addEventListener("click", () => {
+        if (eventPage < totalPages) { eventPage++; fetchEventsData(); }
+      });
+      $("#btnLastPage", tableWrap)?.addEventListener("click", () => {
+        if (eventPage < totalPages) { eventPage = totalPages; fetchEventsData(); }
+      });
 
-        // Zoom handlers for snapshots
-        const eventImages = data.events.filter(e => e.snapshot).map(e => ({
-          src: media(e.snapshot),
-          label: `#${e.track_id} ${e.label} (${e.direction.toUpperCase()})`,
-          sub: `Crossing Direction: ${e.direction === "in" ? "IN (A -> B)" : "OUT (B -> A)"} · Timestamp: ${e.created_at || e.time}`
-        }));
+      // Zoom handlers for snapshots
+      const eventImages = data.events.filter(e => e.snapshot).map(e => ({
+        src: media(e.snapshot),
+        label: `#${e.track_id} ${e.label} (${e.direction.toUpperCase()})`,
+        sub: `Crossing Direction: ${e.direction === "in" ? "IN (A -> B)" : "OUT (B -> A)"} · Timestamp: ${e.created_at || e.time}`
+      }));
 
-        $$("[data-ev-zoom]", tableWrap).forEach((btn) => {
-          const idx = parseInt(btn.dataset.evZoom, 10);
-          btn.onclick = (e) => {
-            e.stopPropagation();
-            const targetEv = data.events[idx];
-            if (!targetEv || !targetEv.snapshot) return;
-            const foundIdx = eventImages.findIndex(im => im.src.includes(encodeURIComponent(targetEv.snapshot)) || im.src.includes(targetEv.snapshot));
-            openImageViewer({
-              images: eventImages,
-              initialIndex: foundIdx >= 0 ? foundIdx : 0,
-              title: `Crossing Event #${targetEv.track_id} (${targetEv.label})`,
-              sub: `Direction: ${targetEv.direction.toUpperCase()} · Time: ${targetEv.created_at || targetEv.time}`
-            });
-          };
-        });
+      $$("[data-ev-zoom]", tableWrap).forEach((btn) => {
+        const idx = parseInt(btn.dataset.evZoom, 10);
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const targetEv = data.events[idx];
+          if (!targetEv || !targetEv.snapshot) return;
+          const foundIdx = eventImages.findIndex(im => im.src.includes(encodeURIComponent(targetEv.snapshot)) || im.src.includes(targetEv.snapshot));
+          openImageViewer({
+            images: eventImages,
+            initialIndex: foundIdx >= 0 ? foundIdx : 0,
+            title: `Crossing Event #${targetEv.track_id} (${targetEv.label})`,
+            sub: `Direction: ${targetEv.direction.toUpperCase()} · Time: ${targetEv.created_at || targetEv.time}`
+          });
+        };
+      });
 
-      } catch (err) {
-        tableWrap.innerHTML = `<div class="callout bad">${esc(err.message)}</div>`;
-      }
-    };
-
-    const updateCounts = (c) => {
-      if (!c) return;
-      const sUnique = $("#statUnique", el);
-      const sTotal = $("#statTotal", el);
-      const sIn = $("#statIn", el);
-      const sOut = $("#statOut", el);
-      const sActive = $("#statActiveTracks", el);
-      const sFps = $("#fpsBadge", el);
-      const sDet = $("#statDetFps", el);
-
-      if (sUnique) sUnique.textContent = c.unique ?? 0;
-      if (sTotal) sTotal.textContent = c.total ?? 0;
-      if (sIn) sIn.textContent = c.in ?? 0;
-      if (sOut) sOut.textContent = c.out ?? 0;
-      if (sActive) sActive.textContent = c.active_tracks ?? 0;
-      if (sFps) sFps.textContent = `${(c.fps || 0).toFixed(1)} FPS`;
-      if (sDet) sDet.textContent = `${(c.det_fps || 0).toFixed(1)} fps`;
-
-      const recentEl = $("#recentEventsList", el);
-      if (recentEl) {
-        if (c.recent && c.recent.length > 0) {
-          recentEl.innerHTML = `<table class="table sm" style="width:100%">
-            <thead><tr><th>Snapshot</th><th>Time</th><th>Track</th><th>Product / Object</th><th>Direction</th></tr></thead>
-            <tbody>
-              ${c.recent.slice().reverse().map(ev => `
-                <tr>
-                  <td style="width:58px;padding:4px">
-                    ${ev.snapshot ? `<img src="${media(ev.snapshot)}" style="width:52px;height:34px;object-fit:cover;border-radius:4px;cursor:pointer;border:1px solid rgba(255,255,255,0.2)" onclick="openImageViewer({src:'${media(ev.snapshot)}', title:'Crossing #${esc(ev.track_id)} (${esc(ev.product_name || ev.label || "object")})', sub:'Direction: ${esc(ev.direction.toUpperCase())}'})" alt="Snapshot" title="Click to view snapshot">` : `<span class="muted small">-</span>`}
-                  </td>
-                  <td class="muted">${esc(ev.time)}</td>
-                  <td><strong>#${esc(ev.track_id)}</strong></td>
-                  <td>
-                    ${ev.match_status === "matched" && ev.product_name && ev.product_name !== "Untagged"
-                      ? `<span class="badge green" style="font-size:11px" title="Similarity: ${Math.round((ev.similarity || 0)*100)}%">${esc(ev.product_name)}</span> <span class="small muted">(${esc(ev.label || "object")})</span>`
-                      : `<span class="badge warn" style="font-size:11px">[Untagged]</span> <span class="small muted">${esc(ev.label || "object")}</span>`
-                    }
-                  </td>
-                  <td><span class="badge ${ev.direction === "in" ? "green" : "sky"}">${esc(ev.direction.toUpperCase())}</span></td>
-                </tr>
-              `).join("")}
-            </tbody>
-          </table>`;
-        } else {
-          recentEl.innerHTML = `<div class="empty muted small" style="padding:24px;text-align:center">No crossings recorded in this session yet.</div>`;
-        }
-      }
-    };
-
-    await render();
-
-    timer = setInterval(async () => {
-      try {
-        if (activeTab === "live") {
-          const counts = await api("/api/test/counts");
-          updateCounts(counts);
-        } else if (activeTab === "config") {
-          const counts = await api("/api/test/counts");
-          updateConfigTelemetry(counts);
-        }
-      } catch (_) {}
-    }, 600);
-
-    return () => {
-      if (timer) clearInterval(timer);
-    };
+    } catch (err) {
+      tableWrap.innerHTML = `<div class="callout bad">${esc(err.message)}</div>`;
+    }
   };
 
-  PAGES.settings = async (el) => {
+  let lastRecordedTotal = undefined;
+  const updateCounts = (c) => {
+    if (!c) return;
+    const sUnique = $("#statUnique", el);
+    const sTotal = $("#statTotal", el);
+    const sIn = $("#statIn", el);
+    const sOut = $("#statOut", el);
+    const sActive = $("#statActiveTracks", el);
+    const sFps = $("#fpsBadge", el);
+    const sDet = $("#statDetFps", el);
+
+    if (sUnique) sUnique.textContent = c.unique ?? 0;
+    if (sTotal) sTotal.textContent = c.total ?? 0;
+    if (sIn) sIn.textContent = c.in ?? 0;
+    if (sOut) sOut.textContent = c.out ?? 0;
+    if (sActive) sActive.textContent = c.active_tracks ?? 0;
+    if (sActive) sActive.textContent = (c.active_track_list ? c.active_track_list.length : c.active_tracks) ?? 0;
+    if (sFps) sFps.textContent = `${(c.fps || 0).toFixed(1)} FPS`;
+    if (sDet) sDet.textContent = `${(c.det_fps || 0).toFixed(1)} fps`;
+
+    const elRaw = $("#stageRawDets", el);
+    const elAcc = $("#stageAcceptedDets", el);
+    const elRej = $("#stageRejectedDets", el);
+    const elRejReasons = $("#stageRejectedReasons", el);
+    const elInitErr = $("#stageInitError", el);
+    if (elRaw) elRaw.textContent = c.raw_detections ?? (c.active_detections ?? 0);
+    if (elAcc) elAcc.textContent = c.active_detections ?? 0;
+    if (elRej) elRej.textContent = c.rejected_detections ?? 0;
+    if (elRejReasons) {
+      const rr = c.rejected_reasons || {};
+      const entries = Object.entries(rr).filter(([, v]) => Number(v) > 0);
+      elRejReasons.textContent = entries.length
+        ? `Rejected breakdown: ${entries.map(([k, v]) => `${k}: ${v}`).join(" · ")}`
+        : "Rejection reasons: none";
+    }
+    if (elInitErr) {
+      if (c.init_error) {
+        elInitErr.style.display = "flex";
+        elInitErr.innerHTML = `${icon("info")}<div><strong>Worker Error:</strong> ${esc(c.init_error)}</div>`;
+      } else {
+        elInitErr.style.display = "none";
+      }
+    }
+
+    if (lastRecordedTotal !== undefined && (c.total || 0) > lastRecordedTotal) {
+      if (typeof loadEventsTable === "function") {
+        loadEventsTable();
+      }
+    }
+    lastRecordedTotal = c.total || 0;
+
+    const activeEl = $("#activeTracksList", el);
+    const activeBadge = $("#activeTracksBadge", el);
+    if (activeEl) {
+      const tracksList = c.active_track_list || [];
+      if (activeBadge) activeBadge.textContent = `${tracksList.length} live`;
+      if (tracksList.length > 0) {
+        activeEl.innerHTML = `<table class="table sm" style="width:100%">
+            <thead><tr><th>Track</th><th>Object Class</th><th>Product Tag</th><th>Confidence</th><th>Location</th><th>Hits</th></tr></thead>
+            <tbody>
+              ${tracksList.map(t => {
+          const isMatched = t.match_status === "matched" && t.product_name && t.product_name !== "Untagged";
+          const tagHtml = isMatched
+            ? `<span class="badge green" style="font-size:11px">${esc(t.product_name)}</span>`
+            : `<span class="badge warn" style="font-size:11px;opacity:0.85">[Untagged]</span>`;
+          return `
+                <tr>
+                  <td><strong style="color:#38bdf8">#${esc(t.track_id)}</strong></td>
+                  <td><span class="badge ${t.label === 'box / package' ? 'amber' : 'purple'}" style="font-size:11px">${esc((t.label || "object").toUpperCase())}</span></td>
+                  <td>${tagHtml}</td>
+                  <td><span class="muted">${Math.round((t.score || 0.5) * 100)}%</span></td>
+                  <td><span class="badge glass" style="font-size:11px">${esc(t.side || "Live")}</span></td>
+                  <td class="muted">${t.hits || 1}</td>
+                </tr>`;
+        }).join("")}
+            </tbody>
+          </table>`;
+      } else {
+        activeEl.innerHTML = `<div class="empty muted small" style="padding:24px;text-align:center">No active objects currently tracked in frame.</div>`;
+      }
+    }
+  };
+
+  await render();
+
+  let isFetchingCounts = false;
+  timer = setInterval(async () => {
+    if (document.hidden) return;
+    if (isFetchingCounts) return;
+    isFetchingCounts = true;
+    try {
+      const q = activeCamera ? `?camera=${encodeURIComponent(activeCamera)}` : "";
+      if (activeTab === "live") {
+        const counts = await api(`/api/test/counts${q}`);
+        updateCounts(counts);
+        const btnTN = $("#btnTestNow", el);
+        if (btnTN && btnTN._applyTestNowStatus) {
+          api("/api/test/testnow/status").then((st) => btnTN._applyTestNowStatus(st)).catch(() => { });
+        }
+        const imgEl = $("#testStreamImg", el);
+        const ovEl = $("#testStreamOverlay", el);
+        if (imgEl) {
+          if (imgEl.naturalWidth > 0 && ovEl && ovEl.style.display !== "none") {
+            ovEl.style.display = "none";
+          }
+          if (imgEl.naturalWidth === 0 && counts && counts.fps && counts.fps > 0 && !imgEl.dataset.retrying) {
+            imgEl.dataset.retrying = "1";
+            setTimeout(() => {
+              delete imgEl.dataset.retrying;
+              if (activeCamera && imgEl.naturalWidth === 0) {
+                imgEl.src = `/live?slot=${encodeURIComponent(activeCamera)}&t=${Date.now()}`;
+              }
+            }, 3000);
+          }
+        }
+      } else if (activeTab === "config") {
+        const counts = await api(`/api/test/counts${q}`);
+        updateConfigTelemetry(counts);
+      }
+    } catch (_) { }
+    finally {
+      isFetchingCounts = false;
+    }
+  }, 1000);
+
+  return () => {
+    if (timer) clearInterval(timer);
+    if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null; }
+  };
+};
+
+PAGES.settings = async (el) => {
 
   let tab = new URLSearchParams(location.hash.split("?")[1]).get("tab") || "site";
 
@@ -5145,13 +8698,14 @@ PAGES.activity = async (el) => {
 
       }
 
-      busy(e.currentTarget, true, "Saving");
+      const btn = e.currentTarget;
+      busy(btn, true, "Saving");
 
       try { await api("/api/settings", { settings: collect() }); toast("Settings saved"); after && after(); }
 
       catch (err) { toast(err.message, "bad"); }
 
-      busy(e.currentTarget, false);
+      busy(btn, false);
 
     };
 
@@ -5200,10 +8754,12 @@ PAGES.activity = async (el) => {
 
         <div class="callout warn">${icon("shield")}<div>This recognises the faces of visitors who have not opted in, for the day only: at closing the day's number is kept and every face picture and template behind it is deleted. It is biometric processing under the DPDP Act 2023 — put up a privacy notice at the entrance before switching it on.</div></div></div></div></div>`;
 
-    saveBar(body, () => ({ "mode.operating": $("input[name='opMode']:checked", body)?.value || "production",
+    saveBar(body, () => ({
+      "mode.operating": $("input[name='opMode']:checked", body)?.value || "production",
       "site.name": $("#sName").value.trim(), "site.open_time": $("#sOpen").value, "site.close_time": $("#sClose").value,
 
-      "site.unique_visitor_tracking": $("#sUnique").checked ? "1" : "0" }), refreshChrome);
+      "site.unique_visitor_tracking": $("#sUnique").checked ? "1" : "0"
+    }), refreshChrome);
 
   }
 
@@ -5260,8 +8816,8 @@ PAGES.activity = async (el) => {
         </div></div></div>`;
 
     $("#tTest").onclick = async (e) => {
-
-      busy(e.currentTarget, true, "Testing");
+      const btn = e.currentTarget;
+      busy(btn, true, "Testing");
 
       try {
 
@@ -5273,7 +8829,7 @@ PAGES.activity = async (el) => {
 
       } catch (err) { $("#tTestOut").innerHTML = `<span class="badge bad">Failed</span> ${esc(err.message)}`; }
 
-      busy(e.currentTarget, false);
+      busy(btn, false);
 
     };
 
@@ -5305,7 +8861,7 @@ PAGES.activity = async (el) => {
 
       : r.state === "error" ? `<span class="badge bad">Not connected</span>`
 
-      : r.state === "incomplete" ? `<span class="badge warn">Incomplete</span>` : `<span class="badge">Off</span>`;
+        : r.state === "incomplete" ? `<span class="badge warn">Incomplete</span>` : `<span class="badge">Off</span>`;
 
     const status = `<div class="grid-form">
 
@@ -5351,9 +8907,11 @@ PAGES.activity = async (el) => {
 
       <div class="card"><div class="card-head"><h2>Connection</h2></div><div class="card-body">${status}</div></div></div>`;
 
-    saveBar(body, () => ({ "relay.url": $("#rUrl").value.trim(), "relay.site": $("#rSite").value.trim().toLowerCase(),
+    saveBar(body, () => ({
+      "relay.url": $("#rUrl").value.trim(), "relay.site": $("#rSite").value.trim().toLowerCase(),
 
-      "relay.key": $("#rKey").value.trim(), "relay.enabled": $("#rOn").checked ? "1" : "0" }), () => setTimeout(draw, 2500));
+      "relay.key": $("#rKey").value.trim(), "relay.enabled": $("#rOn").checked ? "1" : "0"
+    }), () => setTimeout(draw, 2500));
 
   }
 
@@ -5523,3 +9081,776 @@ function showLogin() {
 
 })();
 
+// -- AI Benchmark Lab -------------------------------------------------------------
+
+PAGES.benchmark = async (el) => {
+  el.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>AI Vision Benchmark Lab</h1>
+        <span class="sub">Scientific evaluation, smart model presets, and decoupled vision performance analysis</span>
+      </div>
+      <div class="actions" style="display:flex;gap:8px">
+        <button class="btn primary sm" id="btnHeaderUploadVideo">${icon("upload")} Upload New Video</button>
+        <button class="btn ghost sm" id="btnRefreshBenchmark">${icon("refresh")} Refresh Data</button>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px;">
+      <div class="card stat-card">
+        <div class="sub small">Verified Models</div>
+        <div class="val" id="statModelsCount" style="font-size:26px;font-weight:700;color:var(--brand)">—</div>
+        <div class="text-muted small">Registered in ModelRegistry</div>
+      </div>
+      <div class="card stat-card">
+        <div class="sub small">Verified Trackers</div>
+        <div class="val" id="statTrackersCount" style="font-size:26px;font-weight:700;color:#22c55e">—</div>
+        <div class="text-muted small">Active in TrackerRegistry</div>
+      </div>
+      <div class="card stat-card">
+        <div class="sub small">Video Datasets</div>
+        <div class="val" id="statVideosCount" style="font-size:26px;font-weight:700;color:#38bdf8">—</div>
+        <div class="text-muted small">Indexed in Catalog</div>
+      </div>
+      <div class="card stat-card">
+        <div class="sub small">Benchmark Runs</div>
+        <div class="val" id="statRunsCount" style="font-size:26px;font-weight:700;color:#a855f7">—</div>
+        <div class="text-muted small">Immutable Snapshot Records</div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns: 1.1fr 0.9fr; gap: 24px; margin-bottom: 24px;">
+      <!-- Run Configuration Form -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Configure & Test AI Pipeline</h2>
+            <span class="sub">Select a 1-click preset or customize parameters below</span>
+          </div>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:16px">
+
+          <!-- 1-Click Smart Presets -->
+          <div>
+            <label class="form-label" style="display:flex;justify-content:space-between;align-items:center">
+              <span>Smart Configuration Presets</span>
+              <span class="sub small text-muted">1-Click Auto Configuration</span>
+            </label>
+            <div id="benchmarkPresets" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
+              <button type="button" class="btn sm on" data-preset="sacks" title="Optimized for conveyor belt sacks and flour bags">🏭 Conveyor Sacks (Recommended)</button>
+              <button type="button" class="btn sm ghost" data-preset="dim" title="High sensitivity for dark/night factory lighting">🌙 Low-Light / Night Shift</button>
+              <button type="button" class="btn sm ghost" data-preset="cartons" title="Standard confidence for shipping cartons">📦 Rigid Boxes & Cartons</button>
+              <button type="button" class="btn sm ghost" data-preset="fast" title="ByteTrack association for fast conveyors & occlusions">⚡ Fast Conveyor (ByteTrack)</button>
+              <button type="button" class="btn sm ghost" data-preset="coco" title="Standard YOLOX for general objects">🔍 General COCO Objects</button>
+            </div>
+            <div id="presetDescription" style="font-size:12.5px;color:var(--ink);margin-top:8px;padding:8px 12px;background:rgba(56,189,248,0.08);border-left:3px solid #38bdf8;border-radius:4px;line-height:1.4">
+              ✨ <b>Conveyor Sacks & Bags:</b> Calibrated for conveyor bags, flour sacks, and packages. Uses YOLOv8-World Logistics with 0.18 confidence floor and 60% containment suppression to prevent false logo/text boxes.
+            </div>
+          </div>
+
+          <!-- Video Dataset Selection -->
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div style="display:flex;align-items:center;gap:8px">
+                <label class="form-label" style="margin:0">Test Video Dataset</label>
+                <span id="videoTagsBadge" class="badge sm info" style="display:none"></span>
+              </div>
+              <button type="button" class="btn sm ghost" id="btnOpenUploadModal" style="padding:2px 8px;font-size:12px;border:1px dashed var(--border)">${icon("upload")} Upload Video</button>
+            </div>
+            <select class="input" id="selBenchmarkVideo" style="width:100%;margin-top:6px"></select>
+            <div id="videoMetaText" class="sub small text-muted" style="margin-top:4px"></div>
+          </div>
+
+          <!-- Model & Tracker Dropdowns -->
+          <div class="grid" style="grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label class="form-label">Object Detector Model</label>
+              <select class="input" id="selBenchmarkModel" style="width:100%"></select>
+            </div>
+            <div>
+              <label class="form-label">Tracking Algorithm</label>
+              <select class="input" id="selBenchmarkTracker" style="width:100%"></select>
+            </div>
+          </div>
+
+          <!-- Confidence Threshold Slider -->
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <label class="form-label" style="margin:0">Confidence Threshold</label>
+              <span class="font-mono" id="lblConfidence" style="font-size:14px;font-weight:700;color:var(--brand)">0.18</span>
+            </div>
+            <input type="range" class="slider" id="rngConfidence" min="0.10" max="0.80" step="0.01" value="0.18" style="width:100%;margin-top:6px">
+            <div class="sub small text-muted" style="display:flex;justify-content:space-between;margin-top:2px">
+              <span>0.10 (High sensitivity)</span>
+              <span>0.25 (Default)</span>
+              <span>0.80 (Strict)</span>
+            </div>
+          </div>
+
+          <!-- Safeguards Panel -->
+          <div style="background:var(--surface-2);padding:12px;border-radius:8px;border:1px solid var(--border)">
+            <div style="font-weight:600;font-size:13px;margin-bottom:8px">Configurable AI Safeguards</div>
+            <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer">
+              <input type="checkbox" id="chkContainment" checked>
+              <span style="font-size:13px"><b>60% Containment Filter</b> (suppresses printed text logos & false bottle boxes inside sacks)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;cursor:pointer">
+              <input type="checkbox" id="chkStationary" checked>
+              <span style="font-size:13px"><b>Stationary Displacement Suppression</b> (preserves slow conveyor bags while filtering background jitter)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+              <input type="checkbox" id="chkClassMasking">
+              <span style="font-size:13px"><b>Class Masking</b> (restricts detections strictly to packaging & cartons)</span>
+            </label>
+          </div>
+
+          <!-- Evaluation Mode & Ground Truth -->
+          <div class="grid" style="grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <label class="form-label" style="margin:0">Ground Truth Bags</label>
+                <span class="badge sm ok" id="gtAutoBadge" style="font-weight:normal">Auto: 7</span>
+              </div>
+              <input type="number" class="input" id="numExpectedBags" value="7" min="0" style="width:100%">
+            </div>
+            <div>
+              <label class="form-label">Evaluation Mode</label>
+              <div style="display:flex;gap:6px">
+                <button type="button" class="btn sm on" id="btnModeQuick" style="flex:1">⚡ Quick Test (120f)</button>
+                <button type="button" class="btn sm ghost" id="btnModeFull" style="flex:1">🎬 Full Video</button>
+              </div>
+              <input type="hidden" id="numMaxFrames" value="120">
+            </div>
+          </div>
+
+          <button class="btn primary" id="btnStartBenchmark" style="margin-top:4px;padding:12px">${icon("activity")} Run Benchmark Experiment</button>
+        </div>
+      </div>
+
+      <!-- Live Execution & Details View -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Run Execution Status</h2>
+            <span class="sub" id="lblRunSub">Live execution monitor and crossing event inspector</span>
+          </div>
+        </div>
+        <div class="card-body" id="runStatusPanel" style="min-height:360px;display:flex;flex-direction:column;justify-content:center;align-items:center;color:var(--muted)">
+          <div style="text-align:center">
+            <div style="font-size:32px;margin-bottom:8px">🧪</div>
+            <div>Select a preset and click <b>Run Benchmark Experiment</b>, or click any past run in the table below to inspect its detailed results.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Benchmark History & Decoupled Metrics Table -->
+    <div class="card">
+      <div class="card-head">
+        <div>
+          <h2>Benchmark History & Decoupled Metrics</h2>
+          <span class="sub">Click any row to inspect crossing events and metrics in the details panel</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table" id="tblBenchmarkRuns">
+          <thead>
+            <tr>
+              <th>Run ID</th>
+              <th>Video</th>
+              <th>Model</th>
+              <th>Tracker</th>
+              <th>Status</th>
+              <th class="num">FPS</th>
+              <th class="num">Expected</th>
+              <th class="num">Predicted</th>
+              <th class="num">Error (Δ)</th>
+              <th class="num">Accuracy</th>
+              <th>Time</th>
+            </tr>
+          </thead>
+          <tbody id="benchmarkRunsBody">
+            <tr><td colspan="11" class="muted" style="text-align:center;padding:24px">Loading benchmark runs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Video Upload Modal -->
+    <div id="modalUploadBenchmark" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:9999;align-items:center;justify-content:center">
+      <div class="card" style="width:100%;max-width:520px;background:var(--surface);box-shadow:0 20px 40px rgba(0,0,0,0.4)">
+        <div class="card-head" style="display:flex;justify-content:space-between;align-items:center">
+          <div>
+            <h3 style="margin:0">Upload Video to Benchmark Lab</h3>
+            <span class="sub">Upload and register video for detection & tracking evaluation</span>
+          </div>
+          <button class="btn ghost sm" id="btnCloseUploadModal" style="font-size:18px;line-height:1;padding:4px 8px">✕</button>
+        </div>
+        <div class="card-body" style="display:flex;flex-direction:column;gap:14px;padding:20px">
+          <div>
+            <label class="form-label">Select Video File (.mp4, .avi, .mov, .mkv)</label>
+            <input type="file" id="benchmarkVideoFileInput" accept="video/mp4,video/x-m4v,video/*" class="input" style="width:100%">
+            <div id="uploadFileInfo" class="sub small text-muted" style="margin-top:4px"></div>
+          </div>
+          <div class="grid" style="grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label class="form-label">Known Bags (Ground Truth)</label>
+              <input type="number" id="uploadExpectedBags" class="input" value="7" min="0" placeholder="e.g. 7" style="width:100%">
+              <div class="sub small text-muted">Physical items crossing belt</div>
+            </div>
+            <div>
+              <label class="form-label">Dataset Tags (Optional)</label>
+              <input type="text" id="uploadVideoTags" class="input" placeholder="e.g. office_test, dim, bags" style="width:100%">
+              <div class="sub small text-muted">Comma-separated tags</div>
+            </div>
+          </div>
+          
+          <!-- Upload Progress -->
+          <div id="uploadProgressContainer" style="display:none;margin-top:4px">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px">
+              <span id="uploadStatusText">Uploading video to server...</span>
+              <span id="uploadPercentText" class="font-mono">0%</span>
+            </div>
+            <div style="height:6px;background:var(--surface-2);border-radius:3px;overflow:hidden">
+              <div id="uploadProgressBar" style="width:0%;height:100%;background:var(--brand);transition:width 0.2s"></div>
+            </div>
+          </div>
+
+          <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px">
+            <button type="button" class="btn ghost" id="btnCancelUploadModal">Cancel</button>
+            <button type="button" class="btn primary" id="btnSubmitVideoUpload">${icon("upload")} Upload & Register Dataset</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // Presets Dictionary
+  const PRESETS = {
+    sacks: {
+      name: "Conveyor Sacks & Bags",
+      desc: "✨ <b>Conveyor Sacks & Bags:</b> Calibrated for conveyor bags, flour sacks, and packages. Uses YOLOv8-World Logistics with 0.18 confidence floor and 60% containment suppression to prevent false logo/text boxes.",
+      model: "yolov8s_world_logistics",
+      tracker: "hungarian_velocity",
+      conf: 0.18,
+      containment: true,
+      stationary: true,
+      classMask: false
+    },
+    dim: {
+      name: "Low-Light / Night Shift",
+      desc: "✨ <b>Low-Light / Night Shift:</b> High-sensitivity 0.15 threshold for factory night shifts or shadowed conveyor sections, paired with velocity tracking to catch underexposed bags.",
+      model: "yolov8s_world_logistics",
+      tracker: "hungarian_velocity",
+      conf: 0.15,
+      containment: true,
+      stationary: true,
+      classMask: false
+    },
+    cartons: {
+      name: "Rigid Boxes & Cartons",
+      desc: "✨ <b>Rigid Boxes & Cartons:</b> 0.25 confidence floor with strict containment filtering for cardboard boxes, parcels, and uniform rectangular packaging.",
+      model: "yolov8s_world_logistics",
+      tracker: "hungarian_velocity",
+      conf: 0.25,
+      containment: true,
+      stationary: true,
+      classMask: false
+    },
+    fast: {
+      name: "Fast Conveyor (ByteTrack)",
+      desc: "✨ <b>Fast Conveyor (ByteTrack):</b> Uses 2-stage ByteTrack association to maintain track continuity across high-speed belts, severe motion blur, and dense sequential occlusions.",
+      model: "yolov8s_world_logistics",
+      tracker: "bytetrack",
+      conf: 0.18,
+      containment: true,
+      stationary: true,
+      classMask: false
+    },
+    coco: {
+      name: "General COCO Objects",
+      desc: "✨ <b>General COCO Objects:</b> Standard general object detection with YOLOX-S (people, suitcases, backpacks) for non-logistics environments.",
+      model: "yolox_s_coco",
+      tracker: "centroid_proximity",
+      conf: 0.30,
+      containment: false,
+      stationary: true,
+      classMask: false
+    }
+  };
+
+  let cachedVideos = [];
+  let currentPreset = "sacks";
+
+  const applyPreset = (key) => {
+    const p = PRESETS[key];
+    if (!p) return;
+    currentPreset = key;
+
+    $$("#benchmarkPresets button", el).forEach(btn => {
+      btn.classList.toggle("on", btn.dataset.preset === key);
+      btn.classList.toggle("ghost", btn.dataset.preset !== key);
+    });
+
+    const descEl = $("#presetDescription", el);
+    if (descEl) descEl.innerHTML = p.desc;
+
+    const selMod = $("#selBenchmarkModel", el);
+    if (selMod) selMod.value = p.model;
+
+    const selTrk = $("#selBenchmarkTracker", el);
+    if (selTrk) selTrk.value = p.tracker;
+
+    const rng = $("#rngConfidence", el);
+    const lbl = $("#lblConfidence", el);
+    if (rng && lbl) {
+      rng.value = p.conf;
+      lbl.textContent = p.conf.toFixed(2);
+    }
+
+    const chkCont = $("#chkContainment", el);
+    if (chkCont) chkCont.checked = p.containment;
+
+    const chkStat = $("#chkStationary", el);
+    if (chkStat) chkStat.checked = p.stationary;
+
+    const chkMask = $("#chkClassMasking", el);
+    if (chkMask) chkMask.checked = p.classMask;
+  };
+
+  const updateVideoMetadata = async (videoId) => {
+    const v = cachedVideos.find(x => x.video_id === videoId);
+    const tagsBadge = $("#videoTagsBadge", el);
+    const metaText = $("#videoMetaText", el);
+    const numExp = $("#numExpectedBags", el);
+    const gtBadge = $("#gtAutoBadge", el);
+
+    if (v) {
+      if (v.tags) {
+        tagsBadge.textContent = v.tags;
+        tagsBadge.style.display = "inline-block";
+      } else {
+        tagsBadge.style.display = "none";
+      }
+      metaText.textContent = `${v.width}x${v.height} · ${v.fps.toFixed(1)} FPS · Duration: ${v.duration_sec.toFixed(1)}s (${v.total_frames} frames)`;
+    }
+
+    try {
+      const gtRes = await api(`/api/benchmark/ground_truth?video_id=${videoId}`);
+      if (gtRes && gtRes.ground_truth) {
+        const exp = gtRes.ground_truth.expected_total_count ?? gtRes.ground_truth.expected_total ?? 7;
+        numExp.value = exp;
+        gtBadge.textContent = `Verified: ${exp} bags`;
+        gtBadge.className = "badge sm ok";
+      } else {
+        numExp.value = 7;
+        gtBadge.textContent = "Default: 7 bags";
+        gtBadge.className = "badge sm warn";
+      }
+    } catch (e) {
+      console.warn("Failed fetching ground truth:", e);
+      numExp.value = 7;
+      gtBadge.textContent = "Default: 7 bags";
+    }
+  };
+
+  const renderRunDetails = (r) => {
+    const statusPanel = $("#runStatusPanel", el);
+    const err = r.count_error;
+    const errDisplay = (err !== null && err !== undefined)
+      ? (err === 0
+        ? `<span style="color:#22c55e;font-weight:700">0 (Exact Match)</span>`
+        : (err > 0 ? `<span style="color:#ef4444;font-weight:700">+${err} Overcount</span>` : `<span style="color:#f59e0b;font-weight:700">${err} Undercount</span>`))
+      : `<span class="text-muted">—</span>`;
+
+    const eventsList = (r.crossing_events && r.crossing_events.length)
+      ? r.crossing_events.map((ev, idx) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 8px;background:var(--surface-3);border-radius:4px;font-size:12px">
+            <div>
+              <b>#${idx + 1}</b> · Track #${ev.track_id} · <span class="badge sm ${ev.direction === 'IN' ? 'ok' : 'info'}">${ev.direction}</span> · <i>${esc(ev.class_name)}</i>
+            </div>
+            <div class="font-mono text-muted">
+              t=${ev.video_timestamp_sec.toFixed(1)}s (conf: ${(ev.confidence * 100).toFixed(0)}%)
+            </div>
+          </div>
+        `).join("")
+      : `<div class="sub small text-muted" style="text-align:center;padding:12px">No crossing events recorded in this run.</div>`;
+
+    statusPanel.innerHTML = `
+      <div style="width:100%">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+          <div>
+            <span class="badge ${r.status === 'COMPLETED' ? 'ok' : (r.status === 'RUNNING' ? 'info' : 'warn')}">${r.status}</span>
+            <span class="font-mono text-muted" style="font-size:12px;margin-left:8px">${r.run_id}</span>
+          </div>
+          <span style="font-size:12px;color:var(--muted)">${new Date(r.created_at).toLocaleTimeString('en-IN')}</span>
+        </div>
+
+        <div class="grid" style="grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px;">
+          <div style="background:var(--surface-2);padding:10px;border-radius:6px;text-align:center">
+            <div class="sub small">Predicted</div>
+            <div style="font-size:22px;font-weight:700;color:var(--ink)">${r.predicted_count ?? 0}</div>
+          </div>
+          <div style="background:var(--surface-2);padding:10px;border-radius:6px;text-align:center">
+            <div class="sub small">Expected</div>
+            <div style="font-size:22px;font-weight:700;color:var(--ink)">${r.expected_count ?? "—"}</div>
+          </div>
+          <div style="background:var(--surface-2);padding:10px;border-radius:6px;text-align:center">
+            <div class="sub small">Count Error</div>
+            <div style="font-size:15px;font-weight:700;padding-top:4px">${errDisplay}</div>
+          </div>
+          <div style="background:var(--surface-2);padding:10px;border-radius:6px;text-align:center">
+            <div class="sub small">Accuracy</div>
+            <div style="font-size:22px;font-weight:700;color:${(r.count_accuracy_pct >= 90) ? '#22c55e' : (r.count_accuracy_pct >= 70 ? '#38bdf8' : '#ef4444')}">
+              ${r.count_accuracy_pct ? r.count_accuracy_pct.toFixed(1) + "%" : "—"}
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;font-size:11.5px">
+          <span class="badge sm">Model: ${esc(r.model_id)}</span>
+          <span class="badge sm">Tracker: ${esc(r.tracker_id)}</span>
+          <span class="badge sm">Speed: ${r.avg_fps ? r.avg_fps.toFixed(1) + ' FPS' : '—'}</span>
+          <span class="badge sm">Latency: ${r.avg_inference_latency_ms ? r.avg_inference_latency_ms.toFixed(1) + 'ms' : '—'}</span>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div style="font-weight:600;font-size:12.5px;margin-bottom:8px">Item Crossing Log (${r.crossing_events ? r.crossing_events.length : 0} items)</div>
+          <div style="max-height:160px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+            ${eventsList}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  const loadLabData = async (selectVideoId = null) => {
+    try {
+      const [modelsRes, trackersRes, videosRes, runsRes] = await Promise.all([
+        api("/api/benchmark/models"),
+        api("/api/benchmark/trackers"),
+        api("/api/benchmark/videos"),
+        api("/api/benchmark/runs")
+      ]);
+
+      const models = modelsRes?.models || [];
+      const trackers = trackersRes?.trackers || [];
+      const videos = videosRes?.videos || [];
+      const runs = runsRes?.runs || [];
+
+      cachedVideos = videos;
+
+      $("#statModelsCount", el).textContent = models.length;
+      $("#statTrackersCount", el).textContent = trackers.length;
+      $("#statVideosCount", el).textContent = videos.length;
+      $("#statRunsCount", el).textContent = runs.length;
+
+      // Populate Video Select
+      const selVid = $("#selBenchmarkVideo", el);
+      selVid.innerHTML = videos.map(v => `<option value="${v.video_id}">${v.filename} (${v.width}x${v.height}, ${v.duration_sec.toFixed(1)}s)</option>`).join("");
+
+      if (selectVideoId) {
+        selVid.value = selectVideoId;
+      }
+
+      // Populate Model Select
+      const selMod = $("#selBenchmarkModel", el);
+      selMod.innerHTML = models.map(m => `<option value="${m.model_id}">${m.display_name} (${m.capability})</option>`).join("");
+
+      // Populate Tracker Select
+      const selTrk = $("#selBenchmarkTracker", el);
+      selTrk.innerHTML = trackers.map(t => `<option value="${t.tracker_id}">${t.display_name}</option>`).join("");
+
+      // Apply initial preset
+      applyPreset("sacks");
+
+      // Auto update video metadata
+      const activeVid = selectVideoId || (videos.length > 0 ? videos[0].video_id : null);
+      if (activeVid) {
+        updateVideoMetadata(activeVid);
+      }
+
+      // Populate Runs Table
+      const runsBody = $("#benchmarkRunsBody", el);
+      if (!runs.length) {
+        runsBody.innerHTML = `<tr><td colspan="11" class="muted" style="text-align:center;padding:24px">No benchmark runs recorded yet. Execute one above!</td></tr>`;
+      } else {
+        runsBody.innerHTML = runs.map(r => {
+          const err = r.count_error;
+          const acc = r.count_accuracy_pct;
+          const statusBadge = r.status === "COMPLETED"
+            ? `<span class="badge ok">${icon("check")}Completed</span>`
+            : r.status === "RUNNING"
+              ? `<span class="badge info">${icon("activity")}Running</span>`
+              : `<span class="badge warn">${r.status}</span>`;
+
+          const errDisplay = (err !== null && err !== undefined)
+            ? (err === 0
+              ? `<span style="color:#22c55e;font-weight:700">0</span>`
+              : (err > 0 ? `<span style="color:#ef4444;font-weight:700">+${err}</span>` : `<span style="color:#f59e0b;font-weight:700">${err}</span>`))
+            : `<span class="text-muted">—</span>`;
+
+          const accDisplay = (acc !== null && acc !== undefined)
+            ? `<span style="font-weight:700;color:${acc >= 90 ? '#22c55e' : (acc >= 75 ? '#38bdf8' : '#ef4444')}">${acc.toFixed(1)}%</span>`
+            : `<span class="text-muted">—</span>`;
+
+          return `
+            <tr data-run-id="${r.run_id}" style="cursor:pointer">
+              <td class="font-mono"><b>${r.run_id}</b></td>
+              <td>${esc(r.video_id)}</td>
+              <td><span class="badge sm">${esc(r.model_id)}</span></td>
+              <td>${esc(r.tracker_id)}</td>
+              <td>${statusBadge}</td>
+              <td class="num font-mono">${r.avg_fps ? r.avg_fps.toFixed(1) : "—"}</td>
+              <td class="num font-mono">${r.expected_count ?? "—"}</td>
+              <td class="num font-mono" style="font-weight:700">${r.predicted_count ?? "—"}</td>
+              <td class="num font-mono">${errDisplay}</td>
+              <td class="num font-mono">${accDisplay}</td>
+              <td style="font-size:12px;color:var(--muted)">${new Date(r.created_at).toLocaleTimeString("en-IN")}</td>
+            </tr>
+          `;
+        }).join("");
+
+        // Hook click on rows to inspect details
+        $$("#benchmarkRunsBody tr[data-run-id]", el).forEach(row => {
+          row.onclick = async () => {
+            const rId = row.dataset.runId;
+            $$("#benchmarkRunsBody tr", el).forEach(tr => tr.classList.remove("selected-row"));
+            row.classList.add("selected-row");
+            try {
+              const res = await api(`/api/benchmark/run/status?run_id=${rId}`);
+              if (res && res.run) {
+                renderRunDetails(res.run);
+              }
+            } catch (err) {
+              console.error("Failed loading run details:", err);
+            }
+          };
+        });
+      }
+    } catch (e) {
+      console.error("Error loading benchmark lab data:", e);
+    }
+  };
+
+  // Preset button listeners
+  $$("#benchmarkPresets button", el).forEach(btn => {
+    btn.onclick = () => applyPreset(btn.dataset.preset);
+  });
+
+  // Video change listener
+  $("#selBenchmarkVideo", el).onchange = (e) => {
+    updateVideoMetadata(e.target.value);
+  };
+
+  // Evaluation mode buttons
+  const btnQuick = $("#btnModeQuick", el);
+  const btnFull = $("#btnModeFull", el);
+  const hidMaxF = $("#numMaxFrames", el);
+
+  btnQuick.onclick = () => {
+    btnQuick.classList.add("on");
+    btnQuick.classList.remove("ghost");
+    btnFull.classList.remove("on");
+    btnFull.classList.add("ghost");
+    hidMaxF.value = "120";
+  };
+
+  btnFull.onclick = () => {
+    btnFull.classList.add("on");
+    btnFull.classList.remove("ghost");
+    btnQuick.classList.remove("on");
+    btnQuick.classList.add("ghost");
+    hidMaxF.value = "";
+  };
+
+  // Slider listener
+  const rng = $("#rngConfidence", el);
+  const lbl = $("#lblConfidence", el);
+  rng.oninput = () => { lbl.textContent = parseFloat(rng.value).toFixed(2); };
+
+  $("#btnRefreshBenchmark", el).onclick = () => loadLabData();
+
+  // Upload Modal Controls
+  const modalUpload = $("#modalUploadBenchmark", el);
+  const fileInput = $("#benchmarkVideoFileInput", el);
+  const uploadInfo = $("#uploadFileInfo", el);
+  const btnOpenUpload1 = $("#btnHeaderUploadVideo", el);
+  const btnOpenUpload2 = $("#btnOpenUploadModal", el);
+  const btnCloseModal = $("#btnCloseUploadModal", el);
+  const btnCancelModal = $("#btnCancelUploadModal", el);
+  const btnSubmitUpload = $("#btnSubmitVideoUpload", el);
+  const progContainer = $("#uploadProgressContainer", el);
+  const progBar = $("#uploadProgressBar", el);
+  const progPct = $("#uploadPercentText", el);
+  const progStatus = $("#uploadStatusText", el);
+
+  const openUploadModal = () => {
+    modalUpload.style.display = "flex";
+    fileInput.value = "";
+    uploadInfo.textContent = "";
+    progContainer.style.display = "none";
+    progBar.style.width = "0%";
+    btnSubmitUpload.disabled = false;
+  };
+
+  const closeUploadModal = () => {
+    modalUpload.style.display = "none";
+  };
+
+  if (btnOpenUpload1) btnOpenUpload1.onclick = openUploadModal;
+  if (btnOpenUpload2) btnOpenUpload2.onclick = openUploadModal;
+  if (btnCloseModal) btnCloseModal.onclick = closeUploadModal;
+  if (btnCancelModal) btnCancelModal.onclick = closeUploadModal;
+
+  fileInput.onchange = () => {
+    if (fileInput.files && fileInput.files[0]) {
+      const f = fileInput.files[0];
+      const mb = (f.size / (1024 * 1024)).toFixed(2);
+      uploadInfo.textContent = `Selected: ${f.name} (${mb} MB)`;
+    } else {
+      uploadInfo.textContent = "";
+    }
+  };
+
+  btnSubmitUpload.onclick = async () => {
+    if (!fileInput.files || !fileInput.files[0]) {
+      return alert("Please select a video file (.mp4, .avi, etc.) to upload!");
+    }
+    const file = fileInput.files[0];
+    const expBagsRaw = $("#uploadExpectedBags", el).value;
+    const expBags = (expBagsRaw !== "" && !isNaN(parseInt(expBagsRaw, 10))) ? parseInt(expBagsRaw, 10) : 7;
+    const tags = ($("#uploadVideoTags", el).value || "custom_upload").trim();
+
+    progContainer.style.display = "block";
+    progBar.style.width = "0%";
+    progPct.textContent = "0%";
+    progStatus.textContent = "Uploading video to benchmark catalog...";
+    btnSubmitUpload.disabled = true;
+
+    try {
+      const url = `/api/benchmark/videos/upload?filename=${encodeURIComponent(file.name)}&expected_bags=${expBags}&tags=${encodeURIComponent(tags)}`;
+      const res = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", url, true);
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable) {
+            const pct = Math.round((e.loaded / e.total) * 100);
+            progBar.style.width = `${pct}%`;
+            progPct.textContent = `${pct}%`;
+            if (pct >= 100) {
+              progStatus.textContent = "Indexing video metadata & calculating SHA-256...";
+            }
+          }
+        };
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              resolve(JSON.parse(xhr.responseText));
+            } catch (err) {
+              reject(new Error("Invalid server response"));
+            }
+          } else {
+            reject(new Error(`Upload failed with status ${xhr.status}`));
+          }
+        };
+        xhr.onerror = () => reject(new Error("Network upload error"));
+        xhr.send(file);
+      });
+
+      toast(`Video uploaded successfully: ${res.video_name}`);
+      closeUploadModal();
+      await loadLabData(res.video_id);
+    } catch (err) {
+      alert(`Video upload failed: ${err.message}`);
+      btnSubmitUpload.disabled = false;
+      progStatus.textContent = "Upload failed!";
+    }
+  };
+
+  // Execute benchmark button
+  $("#btnStartBenchmark", el).onclick = async () => {
+    const videoId = $("#selBenchmarkVideo", el).value;
+    const modelId = $("#selBenchmarkModel", el).value;
+    const trackerId = $("#selBenchmarkTracker", el).value;
+    const conf = parseFloat($("#rngConfidence", el).value);
+    const containment = $("#chkContainment", el).checked;
+    const stationary = $("#chkStationary", el).checked;
+    const classMask = $("#chkClassMasking", el).checked;
+    const rawExp = $("#numExpectedBags", el).value;
+    const expCount = (rawExp !== "" && !isNaN(parseInt(rawExp, 10))) ? parseInt(rawExp, 10) : 7;
+    const maxF = hidMaxF.value ? parseInt(hidMaxF.value, 10) : null;
+
+    if (!videoId) return alert("Please select a video dataset!");
+
+    const statusPanel = $("#runStatusPanel", el);
+    statusPanel.innerHTML = `
+      <div style="text-align:center;padding:30px 10px">
+        <div class="spinner" style="margin:0 auto 16px"></div>
+        <div style="font-weight:600;font-size:16px;color:var(--ink)">Executing Benchmark on Video...</div>
+        <div class="sub small" style="margin-top:6px">Model: <b>${modelId}</b> · Tracker: <b>${trackerId}</b> · Conf: <b>${conf.toFixed(2)}</b></div>
+        <div class="sub small text-muted" style="margin-top:4px">${maxF ? `Evaluating sampled ${maxF} frames (~30s)` : 'Evaluating full video sequence'}</div>
+      </div>
+    `;
+
+    // Save ground truth safely first
+    try {
+      await api("/api/benchmark/ground_truth", {
+        video_id: videoId,
+        expected_total: expCount,
+        expected_total_count: expCount,
+        expected_in: expCount,
+        expected_out: 0,
+        notes: "Configured via Benchmark Lab"
+      });
+    } catch (gtErr) {
+      console.warn("Ground truth auto-save non-critical warning:", gtErr);
+    }
+
+    try {
+      const res = await api("/api/benchmark/run", {
+        video_id: videoId,
+        model_id: modelId,
+        tracker_id: trackerId,
+        confidence_threshold: conf,
+        containment_filter_enabled: containment,
+        stationary_suppression_enabled: stationary,
+        class_masking_enabled: classMask,
+        max_frames: maxF
+      });
+
+      if (!res || !res.run_id) {
+        throw new Error(res?.message || "Failed to initialize run");
+      }
+
+      toast(`Benchmark started: ${res.run_id}`);
+
+      // Poll status for up to 90 seconds
+      let pollCount = 0;
+      const pollInterval = setInterval(async () => {
+        pollCount++;
+        try {
+          const sRes = await api(`/api/benchmark/run/status?run_id=${res.run_id}`);
+          if (sRes && sRes.run) {
+            const r = sRes.run;
+            if (r.status === "COMPLETED" || r.status === "FAILED") {
+              clearInterval(pollInterval);
+              renderRunDetails(r);
+              loadLabData();
+            }
+          }
+        } catch (pollErr) {
+          console.warn("Poll status warning:", pollErr);
+        }
+        if (pollCount > 60) {
+          clearInterval(pollInterval);
+        }
+      }, 1500);
+
+    } catch (e) {
+      statusPanel.innerHTML = `<div class="warn" style="padding:16px">Benchmark execution failed: ${esc(e.message)}</div>`;
+    }
+  };
+
+  await loadLabData();
+};

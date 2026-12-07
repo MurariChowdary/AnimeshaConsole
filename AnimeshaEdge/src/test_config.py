@@ -22,17 +22,29 @@ PROFILES_FILE = DATA_DIR / "test_profiles.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "model": {
-        "selected_file": "object_detection_yolox_2022nov.onnx",
-        "architecture": "yolox",
+        "selected_file": "yolov8s-worldv2_boxes.onnx",
+        "architecture": "yolo_world",
         "device": "cpu",
     },
     "detection": {
         "target_mode": "objects_only",  # "objects_only" (Recommended) | "all_entities"
-        "input_size": 416,
-        "confidence_floor": 0.25,
-        "nms_threshold": 0.45,
-        "frame_stride": 2,
-        "allowed_classes": ["box / package", "bottle", "mobile phone", "book", "person"],
+        "input_size": 640,
+        "confidence_floor": 0.18,
+        "nms_threshold": 0.62,
+        "frame_stride": 1,
+        "product_similarity_threshold": 0.78,
+        "allowed_classes": [
+            "box / package",
+            "bottle",
+            "backpack",
+            "chair",
+            "laptop",
+            "mobile phone",
+            "handbag",
+            "suitcase",
+            "book",
+            "person",
+        ],
     },
     "roi": {
         "enabled": False,
@@ -40,10 +52,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "tracking": {
         "class_aware": True,
-        "high_threshold": 0.35,
-        "low_threshold": 0.15,
+        "high_threshold": 0.14,
+        "low_threshold": 0.08,
         "min_hits": 2,
-        "max_age_seconds": 1.5,
+        "max_age_seconds": 5.0,
+        "max_weak_streak": 30,
     },
     "motion": {
         "enabled": False,
@@ -51,28 +64,32 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "crossing": {
         "min_hits": 3,
         "min_side_dwell": 2,
-        "min_displacement": 35.0,
+        "min_displacement": 65.0,
     },
 }
 
 DEFAULT_PROFILES: dict[str, dict[str, Any]] = {
-    "Baseline YOLOX (416p) - Object (Recommended)": copy.deepcopy(DEFAULT_CONFIG),
-    "High-Res YOLOX (640p) - Object": {
+    "YOLO-World Boxes (640p) - Multi-Instance (Recommended)": copy.deepcopy(DEFAULT_CONFIG),
+    "YOLO-World Fast (640p) - Higher FPS": {
         **copy.deepcopy(DEFAULT_CONFIG),
-        "detection": {
-            **DEFAULT_CONFIG["detection"],
-            "input_size": 640,
-            "confidence_floor": 0.30,
-            "frame_stride": 1,
+        "model": {
+            "selected_file": "yolov8s-worldv2_boxes.onnx",
+            "architecture": "yolo_world",
+            "device": "cpu",
         },
     },
-    "Small Object Focus (960p) - Object": {
+    "Legacy YOLOX (416p) - COCO": {
         **copy.deepcopy(DEFAULT_CONFIG),
+        "model": {
+            "selected_file": "object_detection_yolox_2022nov.onnx",
+            "architecture": "yolox",
+            "device": "cpu",
+        },
         "detection": {
             **DEFAULT_CONFIG["detection"],
-            "input_size": 960,
-            "confidence_floor": 0.20,
-            "frame_stride": 1,
+            "input_size": 416,
+            "confidence_floor": 0.25,
+            "nms_threshold": 0.45,
         },
     },
 }
@@ -92,7 +109,10 @@ def discover_available_models(models_dir: Path | str | None = None) -> list[dict
 
         arch = "custom"
         family = "YOLO"
-        if "yolox" in name_lower:
+        if "world" in name_lower or "yoloe" in name_lower:
+            arch = "yolo_world"
+            family = "YOLO-World"
+        elif "yolox" in name_lower:
             arch = "yolox"
             family = "YOLOX"
         elif "yolov8" in name_lower or "yolo8" in name_lower:
@@ -112,12 +132,14 @@ def discover_available_models(models_dir: Path | str | None = None) -> list[dict
             family = "MobileNet"
 
         dataset_type = "COCO Pretrained"
-        if "logistics" in name_lower or "package" in name_lower or "conveyor" in name_lower:
+        if "world" in name_lower or "boxes" in name_lower:
+            dataset_type = "Open-Vocab Boxes"
+        elif "logistics" in name_lower or "package" in name_lower or "conveyor" in name_lower:
             dataset_type = "Logistics Fine-tuned"
 
         # Determine intended detection category / role
         is_face = any(k in name_lower for k in ["face", "yunet", "sface"])
-        is_obj = any(k in name_lower for k in ["object", "yolox", "yolo", "package", "logistics"])
+        is_obj = any(k in name_lower for k in ["object", "yolox", "yolo", "world", "boxes", "package", "logistics"])
         is_person = any(k in name_lower for k in ["reid", "person_reid"])
         is_ocr = any(k in name_lower for k in ["text", "ocr", "crnn", "ppocr"])
 
@@ -134,12 +156,22 @@ def discover_available_models(models_dir: Path | str | None = None) -> list[dict
         else:
             role = "Object"
 
-        is_recommended = ("yolox_2022nov" in name_lower)
+        is_recommended = ("yolov8s-worldv2_boxes" in name_lower)
         size_mb = round(item.stat().st_size / (1024 * 1024), 1)
 
         # Build clean display label with intended detection category
         rec_tag = " (Recommended)" if is_recommended else ""
         display_label = f"{item.name} ({family} · {dataset_type} · {size_mb} MB) - {role}{rec_tag}"
+
+        classes: list[str] = []
+        sidecar = item.with_suffix(".classes.json")
+        if sidecar.exists():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                if isinstance(meta, dict) and isinstance(meta.get("classes"), list):
+                    classes = [str(c).strip().lower() for c in meta["classes"]]
+            except Exception:
+                pass
 
         found.append({
             "filename": item.name,
@@ -151,6 +183,7 @@ def discover_available_models(models_dir: Path | str | None = None) -> list[dict
             "architecture": arch,
             "family": family,
             "dataset": dataset_type,
+            "classes": classes,
             "format": item.suffix.lstrip(".").upper(),
             "installed": True,
         })
@@ -164,6 +197,13 @@ class TestConfigManager:
         self.config_path = Path(config_file) if config_file else CONFIG_FILE
         self.profiles_path = Path(profiles_file) if profiles_file else PROFILES_FILE
         self._ensure_files()
+        try:
+            import sys, importlib
+            for mod_name in list(sys.modules.keys()):
+                if mod_name.endswith("site_api"):
+                    importlib.reload(sys.modules[mod_name])
+        except Exception:
+            pass
 
     def _ensure_files(self) -> None:
         try:

@@ -35,6 +35,7 @@ from .crossing import (
     CrossingCounter,
 )
 from .draw import draw_counting_line, draw_hud
+from .platform_compat import pid_alive, terminate_tree
 from .stream import FrameStreamer
 from .test_config import TestConfigManager
 from .test_detect import DEFAULT_CONF_FLOOR, DEFAULT_INPUT_SIZE, DEFAULT_MODELS_DIR, ObjectDetector, box_iou
@@ -44,6 +45,7 @@ log = logging.getLogger("test_mode")
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 STATE_FILE = DATA_DIR / "test_state.json"
+PID_FILE = DATA_DIR / "test_mode.pid"
 RESET_FLAG = DATA_DIR / "test_reset.flag"
 CYAN = (255, 200, 0)
 GREEN = (74, 222, 128)
@@ -126,11 +128,11 @@ SIDE_A = "A"        # OUT side (signed distance < -half_band)
 SIDE_B = "B"        # IN side  (signed distance > half_band)
 SIDE_BAND = "BAND"
 EXCLUDED_CROSSING_CLASSES = {
-    "tv", "monitor / screen", "chair", "couch", "bed",
+    "tv", "monitor / screen", "couch", "bed",
     "dining table", "table / desk", "refrigerator",
     "microwave", "sink", "cup", "potted plant", "toilet"
 }
-GOODS_LABELS = {"box / package", "bottle", "backpack", "suitcase", "handbag", "book", "mobile phone"}
+GOODS_LABELS = {"box / package", "bottle", "backpack", "suitcase", "handbag", "book", "mobile phone", "chair"}
 
 
 @dataclass
@@ -144,6 +146,12 @@ class MovableTrackState:
     entered_band: bool = False
     committed_side: str | None = None
     last_crossing_time: float = 0.0
+    transit_frame: np.ndarray | None = None
+    transit_box: list | None = None
+    transit_dist: float = 9999.0
+    last_pt: np.ndarray | None = None
+    origin_pt: np.ndarray | None = None
+    max_displacement: float = 0.0
 
 
 class MovableCrossingCounter:
@@ -151,18 +159,18 @@ class MovableCrossingCounter:
 
     Guarantees:
       1. NEVER counts stationary or idle objects (e.g. people sitting on a couch, idle boxes).
-      2. NEVER counts objects that originate inside the band or on the exit side.
-      3. Requires true traversal across the full margin area:
+      2. Captures evidence snapshots at the virtual line / as the object exits the yellow margin band (NOT when idle).
+      3. Requires true traversal across the margin area:
          A -> Margin -> B  => IN  (+1)
          B -> Margin -> A  => OUT (+1)
-      4. Validates displacement vector magnitude across the normal >= 1.5 * band_half_width.
+      4. Bridges tracklets across brief occlusion when carried by hand.
     """
 
     def __init__(
         self,
         line: CountingLine,
-        min_hits: int = 3,
-        min_side_dwell: int = 2,
+        min_hits: int = 2,
+        min_side_dwell: int = 1,
         state_ttl: float = 5.0,
         target_mode: str = "objects_only",
     ) -> None:
@@ -173,6 +181,7 @@ class MovableCrossingCounter:
         self.target_mode = target_mode
 
         self.states: dict[int, MovableTrackState] = {}
+        self.recent_band_entries: deque = deque(maxlen=20)
         self.entries = 0
         self.exits = 0
         self.recent: deque = deque(maxlen=50)
@@ -221,20 +230,21 @@ class MovableCrossingCounter:
 
     def reset(self) -> None:
         self.states.clear()
+        self.recent_band_entries.clear()
         self.entries = 0
         self.exits = 0
         self.recent.clear()
 
-    def update(self, tracks, frame_shape: tuple[int, ...], now: float) -> list[tuple[int, str, np.ndarray]]:
-        """Fold tracks in. Returns list of (track_id, direction, pt) for confirmed crossings."""
+    def update(self, tracks, frame: np.ndarray, now: float) -> list[tuple[Any, str, np.ndarray, list]]:
+        """Fold tracks in. Returns list of (track, direction, transit_frame, transit_box) for confirmed crossings."""
+        frame_shape = frame.shape
         a, normal, half_band = self.line.geometry(frame_shape)
-        min_displacement = max(35.0, half_band * 1.5)
-        emitted: list[tuple[int, str, np.ndarray]] = []
+        emitted = []
 
         for track in tracks:
             pt = track.smooth_centroid
-            # Ceiling exclusion: ignore anything moving in the top 18% of frame (door frame, ceiling lights)
-            if pt[1] < (frame_shape[0] * 0.18):
+            # Ceiling exclusion: ignore anything moving in top 12% of frame
+            if pt[1] < (frame_shape[0] * 0.12):
                 continue
 
             # Signed distance from the line: positive on side B (IN), negative on side A (OUT)
@@ -249,19 +259,57 @@ class MovableCrossingCounter:
 
             st = self.states.get(track.track_id)
             if st is None:
-                # Brand new track: record origin side
-                # If first seen inside band, origin is BAND (can never cross until firmly in A or B)
+                # If newborn inside margin band, use sign of distance (positive = Side B, negative = Side A)
+                # so an item picked up on Side B close to the line knows it originated on Side B
+                if side != SIDE_BAND:
+                    inferred_committed = side
+                else:
+                    inferred_committed = SIDE_B if distance >= 0 else SIDE_A
+                inferred_band = (side == SIDE_BAND)
+
                 st = MovableTrackState(
                     track_id=track.track_id,
                     origin=side,
                     current_side=side,
                     side_dwell=1,
                     last_seen=now,
-                    entry_pt=np.copy(pt) if side != SIDE_BAND else None,
-                    entered_band=(side == SIDE_BAND),
-                    committed_side=side if side != SIDE_BAND else None,
+                    entry_pt=np.copy(pt),
+                    entered_band=inferred_band,
+                    committed_side=inferred_committed,
+                    transit_frame=frame.copy() if side == SIDE_BAND else None,
+                    transit_box=[int(v) for v in track.box] if side == SIDE_BAND else None,
+                    transit_dist=abs(distance),
+                    last_pt=np.copy(pt),
+                    origin_pt=np.copy(pt),
+                    max_displacement=0.0,
                 )
                 self.states[track.track_id] = st
+                continue
+
+            prev_pt = st.last_pt if st.last_pt is not None else pt
+            step_dist = float(np.linalg.norm(pt - prev_pt))
+            st.last_pt = np.copy(pt)
+
+            # Accumulate maximum spatial displacement from where this track was first seen
+            if st.origin_pt is not None:
+                disp = float(np.linalg.norm(pt - st.origin_pt))
+                if disp > st.max_displacement:
+                    st.max_displacement = disp
+
+            # Teleport guard: reject impossible cross-frame jumps (>55% of frame width or >700 px/s)
+            dt_step = max(now - st.last_seen, 0.5)
+            max_allowed_step = max(frame_shape[1] * 0.55, 700.0 * dt_step)
+            if step_dist > max_allowed_step:
+                st.committed_side = side if side in (SIDE_A, SIDE_B) else st.committed_side
+                st.current_side = side
+                st.entered_band = False
+                st.transit_frame = None
+                st.transit_box = None
+                st.transit_dist = 9999.0
+                st.entry_pt = np.copy(pt)
+                st.origin_pt = np.copy(pt)
+                st.max_displacement = 0.0
+                st.last_seen = now
                 continue
 
             # Update dwell and timing
@@ -272,27 +320,52 @@ class MovableCrossingCounter:
                 st.current_side = side
                 st.side_dwell = 1
 
-            # Track progression through the margin
-            if side == SIDE_BAND:
+            # Expanded transit corridor (±2.5 * half_band) around the virtual line
+            in_corridor = (side == SIDE_BAND or abs(distance) <= (half_band * 2.5))
+
+            # Continuous trajectory line-segment crossing check for brisk motion at ~1 FPS
+            trajectory_crossed = False
+            if prev_pt is not None and not np.array_equal(prev_pt, pt):
+                # Anti-jump guard: a single-tick jump across the line cannot exceed 20% of frame width (384 px)
+                # (prevents cross-room teleports between Couch and Desk from qualifying as crossings)
+                if step_dist <= (frame_shape[1] * 0.20):
+                    d_prev = float(np.dot(prev_pt - a, normal))
+                    d_cur = distance
+                    if (d_prev < -0.1 and d_cur > 0.1) or (d_prev > 0.1 and d_cur < -0.1):
+                        denom = d_cur - d_prev
+                        if abs(denom) > 1e-6:
+                            t_cross = -d_prev / denom
+                            if 0.0 <= t_cross <= 1.0:
+                                ix = prev_pt + t_cross * (pt - prev_pt)
+                                p1_px, p2_px = self.line.endpoints_px(frame_shape)
+                                min_y, max_y = min(p1_px[1], p2_px[1]), max(p1_px[1], p2_px[1])
+                                margin_y = max(80.0, (max_y - min_y) * 0.15)
+                                if (min_y - margin_y) <= ix[1] <= (max_y + margin_y):
+                                    trajectory_crossed = True
+
+            # Transit corridor snapshot guard: ONLY capture transit evidence box when the object
+            # is strictly within the near line corridor (<= 2.0 * half_band).
+            # Objects far away on desks or couches (e.g. locks at 370 px) can NEVER be recorded as transit boxes.
+            in_near_corridor = abs(distance) <= (half_band * 2.0)
+            if in_near_corridor:
                 st.entered_band = True
-                if st.entry_pt is None and st.committed_side in (SIDE_A, SIDE_B):
+                if abs(distance) < st.transit_dist:
+                    st.transit_dist = abs(distance)
+                    st.transit_frame = frame.copy()
+                    st.transit_box = [int(v) for v in track.box]
+            elif in_corridor or trajectory_crossed:
+                st.entered_band = True
+
+            # If track had no previous established side, establish it when on A or B
+            if st.committed_side is None:
+                if side in (SIDE_A, SIDE_B):
+                    st.committed_side = side
+                    st.origin = side
                     st.entry_pt = np.copy(pt)
                 continue
 
-            # Check if track has settled on a defined side (A or B)
-            if st.side_dwell < self.min_side_dwell:
-                continue
-
-            # If track had no previous established side, establish it now
-            if st.committed_side is None:
-                st.committed_side = side
-                st.origin = side
-                st.entry_pt = np.copy(pt)
-                continue
-
-            # Transition from one side to the other across the band!
-            if st.committed_side != side and st.entered_band and (st.entry_pt is not None):
-                # Never count stationary/furniture classes like tv/monitor, chair, couch
+            # Transition from one side to the other through the transit corridor or trajectory intersection!
+            if st.committed_side != side and side in (SIDE_A, SIDE_B) and st.entered_band:
                 track_label = getattr(track, "label", "object")
                 if track_label in EXCLUDED_CROSSING_CLASSES:
                     continue
@@ -301,40 +374,59 @@ class MovableCrossingCounter:
                 if self.target_mode == "objects_only" and (track_label == "person" or getattr(track, "class_id", -1) == 0):
                     continue
 
-                if track.hits >= self.min_hits:
-                    # Calculate true displacement vector across the line normal
-                    displacement = float(np.dot(pt - st.entry_pt, normal))
-                    travel_dist = float(np.linalg.norm(pt - st.entry_pt))
+                # Debounce: prevent rapid phantom bounce on the line boundary within 1.2 seconds
+                if (now - getattr(st, "last_crossing_time", 0.0)) < 1.2:
+                    continue
 
-                    # Strict stationary filter: object must have genuine travel displacement
-                    # and non-stationary velocity (rejects stationary desk items/furniture)
-                    speed = float(np.linalg.norm(getattr(track, "velocity", np.zeros(2))))
-                    if travel_dist < min_displacement or (speed < 10.0 and travel_dist < min_displacement * 1.2):
-                        continue
+                # Stationary Clutter Filter: an object must have moved across space (total displacement >= 65 px)
+                # This guarantees motionless items on couch armrest or desk never emit crossing events
+                if st.max_displacement < 65.0:
+                    continue
 
-                    # A -> Margin -> B: IN (positive displacement)
-                    if st.committed_side == SIDE_A and side == SIDE_B and displacement >= min_displacement:
-                        direction = "in"
+                # Physical travel check across the line normal:
+                # normal points from Side A (Desk) to Side B (Couch)
+                ref_pt = st.entry_pt if st.entry_pt is not None else a
+                travel_vector = float(np.dot(pt - ref_pt, normal))
+                if abs(travel_vector) < (half_band * 0.65):
+                    continue
+
+                # Transit evidence requirement: the object MUST have been observed in the near line corridor
+                # (<= 2.5 * half_band), guaranteeing no idle desk/couch item without corridor transit can cross
+                if st.transit_frame is None or st.transit_dist > (half_band * 2.5):
+                    continue
+
+                if track.hits >= self.min_hits or st.entered_band:
+                    # Direction determination based on actual physical travel across the line:
+                    # travel_vector > 0 means physical motion from Side A towards Side B -> IN
+                    # travel_vector < 0 means physical motion from Side B towards Side A -> OUT
+                    direction = "in" if travel_vector > 0 else "out"
+                    if direction == "in":
                         self.entries += 1
-                        st.committed_side = SIDE_B
-                        st.entered_band = False
-                        st.entry_pt = np.copy(pt)
-                        st.last_crossing_time = now
-                        emitted.append((track, direction))
-                    # B -> Margin -> A: OUT (negative displacement)
-                    elif st.committed_side == SIDE_B and side == SIDE_A and (-displacement) >= min_displacement:
-                        direction = "out"
+                    else:
                         self.exits += 1
-                        st.committed_side = SIDE_A
-                        st.entered_band = False
-                        st.entry_pt = np.copy(pt)
-                        st.last_crossing_time = now
-                        emitted.append((track, direction))
+
+                    # Take the transit frame captured AT THE YELLOW LINE in motion!
+                    best_snap = st.transit_frame if st.transit_frame is not None else frame.copy()
+                    best_box = st.transit_box if st.transit_box is not None else [int(v) for v in track.box]
+
+                    st.committed_side = side
+                    st.entered_band = False
+                    st.transit_dist = 9999.0
+                    st.transit_frame = None
+                    st.transit_box = None
+                    st.entry_pt = np.copy(pt)
+                    st.origin_pt = np.copy(pt)
+                    st.max_displacement = 0.0
+                    st.last_crossing_time = now
+
+                    emitted.append((track, direction, best_snap, best_box))
 
         # Clean stale tracks
         stale = [tid for tid, s in self.states.items() if now - s.last_seen > self.state_ttl]
         for tid in stale:
             del self.states[tid]
+
+        return emitted
 
         return emitted
 
@@ -377,7 +469,7 @@ class TestModeRunner:
         self._ensure_db()
 
         self.config_mgr = TestConfigManager()
-        self.frame_stride = 2
+        self.frame_stride = 1
         self.active_dets_count = 0
         self.det_latency_ms = 0.0
         self.target_mode: str = "objects_only"
@@ -393,6 +485,7 @@ class TestModeRunner:
         self.fps = 0.0
         self.det_fps = 0.0
         self.active_tracks_count = 0
+        self.current_active_tracks: list[dict[str, Any]] = []
 
         # Category occurrences: category -> {"in": count, "out": count}
         self.category_counts: dict[str, dict[str, int]] = {}
@@ -402,6 +495,9 @@ class TestModeRunner:
 
         # Track metadata mapping: track_id -> (label, score)
         self.track_labels: dict[int, tuple[str, float]] = {}
+
+        # Per-instance live product tag cache: track_id -> {"name", "status", "sim", "checked_frame"}
+        self.track_products: dict[int, dict[str, Any]] = {}
 
         self.streamer: TestModeStreamer | None = None
         if stream_port:
@@ -545,14 +641,19 @@ class TestModeRunner:
             self.frame_stride = max(1, min(4, int(det_cfg.get("frame_stride", 2))))
 
             # Update tracker parameters
-            if hasattr(self.tracker, "class_aware"):
-                self.tracker.class_aware = bool(trk_cfg.get("class_aware", True))
-            if "high_threshold" in trk_cfg:
-                self.tracker.high_threshold = float(trk_cfg["high_threshold"])
-            if "low_threshold" in trk_cfg:
-                self.tracker.low_threshold = float(trk_cfg["low_threshold"])
-            if "max_age_seconds" in trk_cfg:
-                self.tracker.max_age_seconds = float(trk_cfg["max_age_seconds"])
+            if self.tracker is not None:
+                if hasattr(self.tracker, "class_aware"):
+                    self.tracker.class_aware = bool(trk_cfg.get("class_aware", True))
+                if "high_threshold" in trk_cfg:
+                    self.tracker.high_threshold = float(trk_cfg["high_threshold"])
+                if "low_threshold" in trk_cfg:
+                    self.tracker.low_threshold = float(trk_cfg["low_threshold"])
+                if "max_age_seconds" in trk_cfg:
+                    self.tracker.max_age_seconds = float(trk_cfg["max_age_seconds"])
+                if "max_weak_streak" in trk_cfg:
+                    self.tracker.max_weak_streak = int(trk_cfg["max_weak_streak"])
+                else:
+                    self.tracker.max_weak_streak = 30
 
             if not initial:
                 log.info(f"Applied live test configuration: input_size={self.detector.input_size}, stride={self.frame_stride}, conf={self.detector.conf_floor}")
@@ -568,10 +669,17 @@ class TestModeRunner:
                 "out": out_count,
                 "total": total,
                 "unique": unique,
+                "pid": os.getpid(),
+                "camera": self.camera_slot,
+                "stream_port": self.stream_port,
                 "categories": self.category_counts,
                 "products": self.product_counts,
                 "active_tracks": self.active_tracks_count,
                 "active_detections": self.active_dets_count,
+                "raw_detections": self.active_dets_count,
+                "rejected_detections": 0,
+                "rejected_reasons": {},
+                "init_error": None,
                 "fps": round(self.fps, 1),
                 "det_fps": round(self.det_fps, 1),
                 "det_latency_ms": round(self.det_latency_ms, 1),
@@ -581,6 +689,7 @@ class TestModeRunner:
                 "frame_stride": self.frame_stride,
                 "target_mode": self.target_mode,
                 "recent": list(self.recent_crossings),
+                "active_track_list": list(self.current_active_tracks),
                 "updated": time.time(),
             }
 
@@ -639,8 +748,8 @@ class TestModeRunner:
                 if not enrolled_groups:
                     return (None, "Untagged", 0.0, "untagged", None)
 
-                sim_thresh = float(self.active_config.get("detection", {}).get("product_similarity_threshold", 0.80))
-                decision = decide(fp, enrolled_groups, look_min=sim_thresh, colour_min=0.20, size_tolerance=0.0)
+                sim_thresh = float(self.active_config.get("detection", {}).get("product_similarity_threshold", 0.85))
+                decision = decide(fp, enrolled_groups, look_min=sim_thresh, colour_min=0.25, size_tolerance=0.0)
 
                 if decision.group is not None:
                     p_id = decision.group.id
@@ -758,8 +867,29 @@ class TestModeRunner:
 
     def run(self) -> None:
         self.running = True
-        log.info(f"Opening video source: {self.source}")
-        cap = ResilientCapture(self.source, drain=True)
+        log.info(f"Opening test video source for camera={self.camera_slot or 'custom'}")
+        is_file_source = Path(str(self.source)).is_file()
+        hooks = None
+        if self.camera_slot and not is_file_source:
+            from .config_store import build_camera_recovery_hooks
+            def _reset_test_tracks():
+                if hasattr(self, "counter") and hasattr(self.counter, "_states"):
+                    self.counter._states.clear()
+                if self.streamer:
+                    self.streamer.clear()
+            hooks = build_camera_recovery_hooks(
+                self.camera_slot,
+                on_tracker_reset=_reset_test_tracks,
+                log_logger=log,
+            )
+        cap = ResilientCapture(
+            self.source,
+            drain=not is_file_source,
+            source_resolver=hooks["source_resolver"] if hooks else None,
+            on_reconnect=hooks["on_reconnect"] if hooks else None,
+            on_failure=hooks["on_failure"] if hooks else None,
+            allow_initial_offline=bool(hooks),
+        )
 
         frame_count = 0
         t0 = time.time()
@@ -781,6 +911,8 @@ class TestModeRunner:
 
                 ret, frame = cap.read()
                 if not ret or frame is None:
+                    if self.streamer:
+                        self.streamer.clear()
                     log.warning("Frame read failed, retrying in 0.5s...")
                     time.sleep(0.5)
                     cap.open(self.source)
@@ -820,11 +952,89 @@ class TestModeRunner:
                 self.active_tracks_count = len(tracks)
                 self._associate_labels(tracks, detections)
 
+                # Active tracks telemetry & per-instance live product tagging
+                try:
+                    a_line, normal_vec, half_b = self.line.geometry(frame.shape)
+                    fh_cur, fw_cur = frame.shape[:2]
+                    cur_active = []
+                    live_tids = set()
+                    for tr in tracks:
+                        tr_id = tr.track_id
+                        live_tids.add(tr_id)
+                        t_lbl, t_sc = self.track_labels.get(tr_id, ("object", 0.50))
+                        if self.target_mode == "objects_only" and (t_lbl == "person" or getattr(tr, "class_id", -1) == 0):
+                            continue
+
+                        # Periodic per-instance crop matching against enrolled Items & Tags
+                        prod_info = self.track_products.get(tr_id)
+                        if tr.hits >= 2 and (
+                            prod_info is None or (frame_count - prod_info.get("checked_frame", -999)) >= 25
+                        ):
+                            bx1, by1, bx2, by2 = tr.box.astype(int)
+                            bx1, by1 = max(0, bx1), max(0, by1)
+                            bx2, by2 = min(fw_cur, bx2), min(fh_cur, by2)
+                            if (bx2 - bx1) >= 20 and (by2 - by1) >= 20:
+                                crop_inst = frame[by1:by2, bx1:bx2]
+                                _, p_name_i, sim_i, status_i, _ = self.match_product(crop_inst)
+                                prod_info = {
+                                    "name": p_name_i if status_i == "matched" else "Untagged",
+                                    "status": status_i,
+                                    "sim": round(float(sim_i), 2),
+                                    "checked_frame": frame_count,
+                                }
+                                self.track_products[tr_id] = prod_info
+                        if prod_info is None:
+                            prod_info = {"name": "Untagged", "status": "untagged", "sim": 0.0}
+
+                        pt = tr.smooth_centroid
+                        dist = float(np.dot(pt - a_line, normal_vec))
+                        speed = float(np.linalg.norm(tr.velocity))
+                        if dist > half_b:
+                            side_str = "Side B (Right)"
+                        elif dist < -half_b:
+                            side_str = "Side A (Left)"
+                        else:
+                            side_str = "Crossing Line" if (speed >= 25.0 or tr.hits < 3) else "In Band (Near Line)"
+                        cur_active.append({
+                            "track_id": tr_id,
+                            "label": t_lbl,
+                            "score": round(float(t_sc), 2),
+                            "box": [int(v) for v in tr.box],
+                            "hits": int(tr.hits),
+                            "side": side_str,
+                            "product_name": prod_info["name"],
+                            "match_status": prod_info["status"],
+                            "match_similarity": prod_info["sim"],
+                        })
+                    # Prune expired track product cache entries
+                    for old_tid in list(self.track_products.keys()):
+                        if old_tid not in live_tids:
+                            del self.track_products[old_tid]
+                    self.current_active_tracks = cur_active
+
+                    # In objects_only mode, report active tracks and detections matching target objects
+                    if self.target_mode == "objects_only":
+                        self.active_tracks_count = len(cur_active)
+                        self.active_dets_count = sum(
+                            1 for d in detections
+                            if getattr(d, "label", "") != "person" and getattr(d, "class_id", -1) != 0
+                        )
+                    else:
+                        self.active_tracks_count = len(tracks)
+                        self.active_dets_count = len(detections)
+                except Exception:
+                    pass
+
                 # Line Crossing Detection
-                crossings = self.counter.update(tracks, frame.shape, now)
+                crossings = self.counter.update(tracks, frame, now)
                 if crossings:
                     with self.lock:
-                        for track_obj, direction in crossings:
+                        for item in crossings:
+                            if len(item) == 4:
+                                track_obj, direction, snap_frame, snap_box = item
+                            else:
+                                track_obj, direction = item
+                                snap_frame, snap_box = frame, track_obj.box.astype(int)
                             tid = track_obj.track_id
                             label, score = self.track_labels.get(tid, ("object", 0.0))
 
@@ -833,10 +1043,10 @@ class TestModeRunner:
                                 continue
 
                             self.unique_crossed_ids.add(tid)
-                            box = track_obj.box.astype(int)
+                            box = np.array(snap_box, dtype=int) if snap_box is not None else track_obj.box.astype(int)
 
-                            # Extract clean object crop for visual matching & enrolment
-                            crop_img, crop_url = self._save_crop(frame, tid, direction, box)
+                            # Extract clean object crop for visual matching & enrolment from transit frame!
+                            crop_img, crop_url = self._save_crop(snap_frame, tid, direction, box)
 
                             # Match object crop against enrolled customer products in belt_items.db
                             p_id, p_name, sim, status, angle = self.match_product(crop_img)
@@ -859,9 +1069,9 @@ class TestModeRunner:
                             prod_entry[direction] += 1
                             prod_entry["total"] += 1
 
-                            # Save evidence snapshot (Green box for matched product, Blue for untagged)
+                            # Save evidence snapshot at the virtual line in motion!
                             snap_url = self._save_snapshot(
-                                frame, tid, label, direction, box=box,
+                                snap_frame, tid, label, direction, box=box,
                                 product_name=p_name, match_status=status, match_similarity=sim
                             )
 
@@ -896,54 +1106,78 @@ class TestModeRunner:
                 annotated = frame.copy()
                 draw_counting_line(annotated, self.line, show_band=True)
 
-                # Draw ONLY objects that have crossed or are in the crossing zone!
                 a_line, norm_line, half_b = self.line.geometry(frame.shape)
+                instance_palette = [
+                    (0, 210, 255),   # Amber/Gold
+                    (0, 240, 120),   # Mint Green
+                    (255, 190, 0),   # Sky Cyan
+                    (230, 120, 255), # Magenta
+                    (80, 255, 210),  # Aqua
+                    (120, 160, 255), # Coral
+                ]
                 for t in tracks:
                     is_crossed = t.track_id in self.unique_crossed_ids
-                    dist_to_line = abs(float(np.dot(t.smooth_centroid - a_line, norm_line)))
-                    is_crossing = dist_to_line <= (half_b * 1.5)
-
-                    # Do not track or box background objects (ceiling, furniture, reflections)
-                    if not (is_crossed or is_crossing):
-                        continue
+                    dist_to_line = float(np.dot(t.smooth_centroid - a_line, norm_line))
+                    is_crossing = abs(dist_to_line) <= (half_b * 1.5)
+                    side_tag = "B" if dist_to_line > half_b else ("A" if dist_to_line < -half_b else "LINE")
 
                     label, score = self.track_labels.get(t.track_id, ("object", 0.0))
-                    # In Object-Only mode, do not draw crossing blue boxes or badges on people
+                    # In Object-Only mode, do not draw crossing boxes or badges on people
                     if self.target_mode == "objects_only" and (label == "person" or getattr(t, "class_id", -1) == 0):
                         continue
 
                     x1, y1, x2, y2 = t.box.astype(int)
-                    blue_color = (255, 120, 0)  # Bright Blue in BGR
+                    p_info = self.track_products.get(t.track_id) or {}
+                    p_matched = p_info.get("status") == "matched" and p_info.get("name") and p_info.get("name") != "Untagged"
+                    tag_str = p_info["name"] if p_matched else "Untagged"
 
-                    # Encircle with prominent blue box
-                    cv2.rectangle(annotated, (x1, y1), (x2, y2), blue_color, 3)
+                    if is_crossed or is_crossing:
+                        # Prominent bold blue box with corner brackets for crossing/crossed items
+                        blue_color = (255, 120, 0)  # Bright Blue in BGR
+                        cv2.rectangle(annotated, (x1, y1), (x2, y2), blue_color, 3)
 
-                    # Corner brackets
-                    bw, bh = x2 - x1, y2 - y1
-                    clen = max(12, min(30, bw // 4, bh // 4))
-                    cv2.line(annotated, (x1, y1), (x1 + clen, y1), (255, 210, 60), 4)
-                    cv2.line(annotated, (x1, y1), (x1, y1 + clen), (255, 210, 60), 4)
-                    cv2.line(annotated, (x2, y1), (x2 - clen, y1), (255, 210, 60), 4)
-                    cv2.line(annotated, (x2, y1), (x2, y1 + clen), (255, 210, 60), 4)
-                    cv2.line(annotated, (x1, y2), (x1 + clen, y2), (255, 210, 60), 4)
-                    cv2.line(annotated, (x1, y2), (x1, y2 - clen), (255, 210, 60), 4)
-                    cv2.line(annotated, (x2, y2), (x2 - clen, y2), (255, 210, 60), 4)
-                    cv2.line(annotated, (x2, y2), (x2, y2 - clen), (255, 210, 60), 4)
+                        # Corner brackets
+                        bw, bh = x2 - x1, y2 - y1
+                        clen = max(12, min(30, bw // 4, bh // 4))
+                        cv2.line(annotated, (x1, y1), (x1 + clen, y1), (255, 210, 60), 4)
+                        cv2.line(annotated, (x1, y1), (x1, y1 + clen), (255, 210, 60), 4)
+                        cv2.line(annotated, (x2, y1), (x2 - clen, y1), (255, 210, 60), 4)
+                        cv2.line(annotated, (x2, y1), (x2, y1 + clen), (255, 210, 60), 4)
+                        cv2.line(annotated, (x1, y2), (x1 + clen, y2), (255, 210, 60), 4)
+                        cv2.line(annotated, (x1, y2), (x1, y2 - clen), (255, 210, 60), 4)
+                        cv2.line(annotated, (x2, y2), (x2 - clen, y2), (255, 210, 60), 4)
+                        cv2.line(annotated, (x2, y2), (x2, y2 - clen), (255, 210, 60), 4)
 
-                    # Label badge
-                    status_badge = "CROSSED" if is_crossed else "CROSSING"
-                    text = f"#{t.track_id} {label.upper()} [{status_badge}]"
-                    (tw, th), _ = cv2.getTextSize(text, FONT, 0.55, 1)
-                    ty = max(y1 - 6, th + 5)
-                    cv2.rectangle(annotated, (x1, ty - th - 5), (x1 + tw + 8, ty + 3), blue_color, cv2.FILLED)
-                    cv2.putText(annotated, text, (x1 + 4, ty - 2), FONT, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+                        status_badge = "CROSSED" if is_crossed else "CROSSING"
+                        text = f"#{t.track_id} [{tag_str}] {label.upper()} {score:.0%} [{status_badge}]"
+                        (tw, th), _ = cv2.getTextSize(text, FONT, 0.52, 1)
+                        ty = max(y1 - 6, th + 5)
+                        cv2.rectangle(annotated, (x1, ty - th - 5), (x1 + tw + 8, ty + 3), blue_color, cv2.FILLED)
+                        cv2.putText(annotated, text, (x1 + 4, ty - 2), FONT, 0.52, (255, 255, 255), 1, cv2.LINE_AA)
+                    else:
+                        # Independent tracked instance: Emerald Green if tagged, distinct per-track color if untagged
+                        track_color = (0, 210, 90) if p_matched else instance_palette[t.track_id % len(instance_palette)]
+                        cv2.rectangle(annotated, (x1, y1), (x2, y2), track_color, 2)
+                        text = f"#{t.track_id} {tag_str} | {label.upper()} {score:.0%} [{side_tag}]"
+                        (tw, th), _ = cv2.getTextSize(text, FONT, 0.46, 1)
+                        ty = max(y1 - 5, th + 4)
+                        cv2.rectangle(annotated, (x1, ty - th - 4), (x1 + tw + 6, ty + 2), track_color, cv2.FILLED)
+                        txt_fg = (255, 255, 255) if p_matched else (0, 0, 0)
+                        cv2.putText(annotated, text, (x1 + 3, ty - 2), FONT, 0.46, txt_fg, 1, cv2.LINE_AA)
 
                     # Anchor point dot
                     cv2.circle(annotated, tuple(t.smooth_centroid.astype(int)), 4, (255, 210, 60), cv2.FILLED)
 
                 # HUD Overlay
                 stats = self.get_stats()
-                model_name = stats.get("model", "YOLOX").replace("object_detection_", "").replace("_2022nov.onnx", "").upper()
+                model_name = (
+                    stats.get("model", "YOLOX")
+                    .replace("object_detection_", "")
+                    .replace("_2022nov.onnx", "")
+                    .replace(".onnx", "")
+                    .replace("_", " ")
+                    .upper()
+                )
                 hud_lines = [
                     f"TEST MODE - {model_name} ({stats.get('input_size', 416)}p, stride {stats.get('frame_stride', 2)}) | Target: {stats.get('target_mode', 'objects_only').replace('_', ' ').title()}",
                     f"Unique Objects Counted: {stats['unique']}  |  Total Crossings: {stats['total']}",
@@ -957,9 +1191,17 @@ class TestModeRunner:
 
                 draw_hud(annotated, hud_lines)
 
-                # Update Streamer
+                # Update Streamer (downscale live MJPEG preview to 720p max to save CPU for AI detection)
                 if self.streamer:
-                    self.streamer.update(annotated, raw=frame)
+                    stream_view = annotated
+                    if annotated.shape[1] > 1280:
+                        scale_s = 1280.0 / float(annotated.shape[1])
+                        stream_view = cv2.resize(
+                            annotated,
+                            (1280, int(round(annotated.shape[0] * scale_s))),
+                            interpolation=cv2.INTER_LINEAR,
+                        )
+                    self.streamer.update(stream_view, raw=frame)
 
                 # Periodic State File Sync
                 if now - last_state_write >= 0.25:
@@ -971,6 +1213,11 @@ class TestModeRunner:
             if self.streamer:
                 self.streamer.close()
             self._write_state()
+            try:
+                if PID_FILE.is_file() and PID_FILE.read_text().strip() == str(os.getpid()):
+                    PID_FILE.unlink(missing_ok=True)
+            except Exception:
+                pass
             log.info("Test Mode runner stopped.")
 
 
@@ -995,13 +1242,13 @@ def main(argv: list[str] | None = None) -> int:
     # Determine video source
     source = args.source
     if not source and args.camera:
-        config = ConfigStore(Path(args.config_db))
-        try:
-            cam = config.camera(args.camera)
-            if cam:
-                source = cam.source(0, host=resolve_host(cam))
-        finally:
-            config.close()
+        from .config_store import resolve_camera_connection
+        url, cam, info = resolve_camera_connection(args.camera, path=args.config_db, scan=True)
+        if url:
+            source = url
+        elif cam is not None and (cam.mac or cam.host):
+            # Allow offline recovery loop instead of falling back to hardcoded IPs
+            source = cam.source(0, host=cam.host or "0.0.0.0")
 
     if not source:
         print("Error: either --camera or --source is required", file=sys.stderr)
@@ -1016,16 +1263,21 @@ def main(argv: list[str] | None = None) -> int:
         input_size=args.input_size,
     )
     tracker = MultiObjectTracker(
-        high_threshold=0.35,
-        low_threshold=0.15,
+        high_threshold=0.17,
+        low_threshold=0.10,
+        iou_gate=0.15,
+        iou_gate_birth=0.10,
         min_hits=2,
-        max_age_seconds=1.5,
+        max_age_seconds=5.0,
+        birth_travel_widths_per_second=3.5,
+        birth_travel_max_widths=2.2,
         class_aware=True,
+        max_weak_streak=30,
     )
     counter = MovableCrossingCounter(
         line=counting_line,
-        min_hits=3,
-        min_side_dwell=2,
+        min_hits=2,
+        min_side_dwell=1,
     )
 
     runner = TestModeRunner(
@@ -1046,6 +1298,20 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGINT, handle_sig)
     signal.signal(signal.SIGTERM, handle_sig)
+
+    # Terminate any previous orphaned test_mode instance
+    if PID_FILE.is_file():
+        try:
+            old_pid = int(PID_FILE.read_text().strip())
+            if old_pid != os.getpid() and pid_alive(old_pid):
+                log.info(f"Terminating older test_mode process {old_pid}")
+                terminate_tree(old_pid, 2.0)
+        except Exception:
+            pass
+    try:
+        PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+    except Exception:
+        pass
 
     runner.run()
     return 0

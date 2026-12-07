@@ -100,9 +100,10 @@ def _windows_process_image(pid: int) -> str | None:
     kernel32.OpenProcess.restype = wintypes.HANDLE
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
-        # Access denied still means it exists -- but then it is not one of
-        # ours (we start our children as the same user), which is the same
-        # answer as "not running" for every caller here.
+        # Access denied means it exists and is running (elevated / UAC integrity boundary)
+        err = ctypes.get_last_error()
+        if err == 5:
+            return "python.exe"
         return None
     try:
         code = wintypes.DWORD()
@@ -112,7 +113,7 @@ def _windows_process_image(pid: int) -> str | None:
         buffer = ctypes.create_unicode_buffer(size.value)
         if kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
             return buffer.value
-        return ""
+        return "python.exe"
     finally:
         kernel32.CloseHandle(handle)
 

@@ -1545,14 +1545,6 @@ def _run(args, detector, model) -> int:
             print("No trained item detector yet? Try a clip with --detector bright.", file=sys.stderr)
         return 1
 
-    try:
-        capture = ResilientCapture(
-            args.source, max_attempts=args.reconnect_attempts, delay_seconds=args.reconnect_delay,
-            max_delay_seconds=args.reconnect_max_delay, rtsp_transport=args.rtsp_transport)
-    except CameraError as error:
-        print(error, file=sys.stderr)
-        return 1
-
     ref = args.delivery or f"auto-{datetime.now():%Y%m%d-%H%M%S}"
     store = GroupStore(args.db)
     delivery_id, resumed = store.start_delivery(ref, args.camera_id, args.expected)
@@ -1565,7 +1557,31 @@ def _run(args, detector, model) -> int:
         look_min=args.look_min, colour_min=args.colour_min, size_tolerance=args.size_tolerance,
         verbose=not args.quiet, both_ways=args.both_ways)
 
-    print(f"\nSource:   {mask_credentials(args.source)}  ({describe(capture.raw)})")
+    def _reset_belt_tracks():
+        for attr in ("_tracks", "_active", "_states"):
+            if hasattr(stage, attr):
+                obj = getattr(stage, attr)
+                if hasattr(obj, "clear"):
+                    obj.clear()
+
+    try:
+        from .config_store import build_camera_recovery_hooks
+        hooks = build_camera_recovery_hooks(
+            args.camera, config_db=args.config_db, on_tracker_reset=_reset_belt_tracks
+        ) if getattr(args, "camera", None) else None
+        capture = ResilientCapture(
+            args.source, max_attempts=args.reconnect_attempts, delay_seconds=args.reconnect_delay,
+            max_delay_seconds=args.reconnect_max_delay, rtsp_transport=args.rtsp_transport,
+            source_resolver=hooks["source_resolver"] if hooks else None,
+            on_reconnect=hooks["on_reconnect"] if hooks else None,
+            on_failure=hooks["on_failure"] if hooks else None,
+            allow_initial_offline=bool(hooks),
+        )
+    except CameraError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+    print(f"\nSource:   {mask_credentials(args.source)}  ({describe(capture.raw) if capture.raw else 'offline — waiting for recovery'})")
     print(f"Delivery: {ref}" + ("  (resuming)" if resumed else "")
           + f"   groups known: {len(store.groups)}")
     print(f"Same product when: look >= {args.look_min}, print colour >= {args.colour_min}, "
