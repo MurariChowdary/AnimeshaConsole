@@ -7124,6 +7124,9 @@ PAGES.test = async (el) => {
 
     $("#testVideoSelect", el)?.addEventListener("change", (e) => {
       activeTestVideo = e.target.value;
+      if (!statusRes.running && sourceType === "video") {
+        renderTabContent(statusRes);
+      }
     });
 
     $("#btnLoadCamCfgToTest", el).onclick = async (e) => {
@@ -7208,12 +7211,12 @@ PAGES.test = async (el) => {
               </div>
               <div class="card-body">
                 <div id="testVideoArea" style="position:relative;background:#000;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center">
-                  ${(statusRes.running && activeCamera)
-          ? `<img id="testStreamImg" src="/live?slot=${encodeURIComponent(activeCamera)}&t=${Date.now()}" style="width:100%;height:auto;display:block" alt="Live Stream">
+                  ${(statusRes.running && (statusRes.stream_slot || activeCamera))
+          ? `<img id="testStreamImg" src="/live?slot=${encodeURIComponent(statusRes.stream_slot || activeCamera)}&t=${Date.now()}" style="width:100%;height:auto;display:block" alt="Live Stream">
                        <div id="testStreamOverlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(15,23,42,0.85);color:#fff;z-index:2;padding:20px;text-align:center;gap:10px">
                          <div class="spinner" style="width:34px;height:34px;border:3px solid rgba(255,255,255,0.15);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div>
-                         <div id="testStreamStatusText" style="font-size:13.5px;font-weight:600;color:#93c5fd">Connecting to Camera Stream...</div>
-                         <div class="small muted" style="max-width:320px;line-height:1.4">Initializing AI detection & RTSP pipeline. Live video will display automatically.</div>
+                         <div id="testStreamStatusText" style="font-size:13.5px;font-weight:600;color:#93c5fd">${sourceType === "video" ? "Connecting to Uploaded Video Stream..." : "Connecting to Camera Stream..."}</div>
+                         <div class="small muted" style="max-width:320px;line-height:1.4">Initializing AI detection &amp; stream pipeline. Video will display automatically.</div>
                          <button type="button" id="btnRetryStream" class="btn sm ghost" style="margin-top:4px;font-size:11.5px">${icon("refresh")} Reconnect</button>
                        </div>`
           : `<div id="testLineEd" style="width:100%"></div>`
@@ -7329,14 +7332,15 @@ PAGES.test = async (el) => {
       const streamStatusText = $("#testStreamStatusText", body);
       const btnRetryStream = $("#btnRetryStream", body);
 
+      const streamSlot = statusRes.stream_slot || (sourceType === "video" ? "__test_video__" : activeCamera);
       if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null; }
       const doRetryStream = () => {
-        if (!streamImg || !activeCamera) return;
+        if (!streamImg || !streamSlot) return;
         if (streamOverlay) {
           streamOverlay.style.display = "flex";
           if (streamStatusText) streamStatusText.textContent = "Reconnecting to stream...";
         }
-        streamImg.src = `/live?slot=${encodeURIComponent(activeCamera)}&t=${Date.now()}`;
+        streamImg.src = `/live?slot=${encodeURIComponent(streamSlot)}&t=${Date.now()}`;
       };
 
       if (streamImg) {
@@ -7345,15 +7349,15 @@ PAGES.test = async (el) => {
           if (streamRetryTimer) { clearTimeout(streamRetryTimer); streamRetryTimer = null; }
         };
         streamImg.onerror = () => {
-          if (!activeCamera) return;
+          if (!streamSlot) return;
           if (streamOverlay && (!streamImg.naturalWidth || streamImg.naturalWidth === 0)) {
             streamOverlay.style.display = "flex";
-            if (streamStatusText) streamStatusText.textContent = "Camera pipeline warming up... auto-reconnecting";
+            if (streamStatusText) streamStatusText.textContent = "Pipeline warming up... auto-reconnecting";
           }
           if (!streamRetryTimer) {
             streamRetryTimer = setTimeout(() => {
               streamRetryTimer = null;
-              if (activeCamera) doRetryStream();
+              if (streamSlot) doRetryStream();
             }, 3000);
           }
         };
@@ -7428,7 +7432,9 @@ PAGES.test = async (el) => {
       }
 
       if (!statusRes.running && $("#testLineEd", body)) {
-        const snapUrl = `/snapshot?slot=${encodeURIComponent(activeCamera)}&raw=1&t=${Date.now()}`;
+        const snapUrl = (sourceType === "video" && activeTestVideo)
+          ? `/api/deliveries/video_frame?path=${encodeURIComponent(activeTestVideo)}&t=${Date.now()}`
+          : `/snapshot?slot=${encodeURIComponent(activeCamera)}&raw=1&t=${Date.now()}`;
         editor = lineEditor($("#testLineEd", body), snapUrl, line, (newLine) => {
           line = newLine;
         });

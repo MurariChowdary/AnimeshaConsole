@@ -2073,6 +2073,15 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
         ref = payload.get("ref")
         build = payload.get("build", "live")
         line = payload.get("line", "0.5,0.0,0.5,1.0")
+        roi = payload.get("roi") or None
+        roi_enabled = payload.get("roi_enabled")
+        if roi_enabled is not None:
+            roi_enabled = bool(roi_enabled)
+        detection_method = payload.get("detection_method") or None
+        confidence_threshold = float(payload["confidence_threshold"]) if payload.get("confidence_threshold") is not None else None
+        class_masking_enabled = bool(payload["class_masking_enabled"]) if payload.get("class_masking_enabled") is not None else None
+        model_id = payload.get("model_id") or None
+        counting_direction = payload.get("counting_direction") or None
         flip = bool(payload.get("flip", False))
         both_ways = bool(payload.get("both_ways", True))
         show_directions = bool(payload.get("show_directions", False))
@@ -2097,6 +2106,13 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
                 show_directions=show_directions,
                 preset_id=preset_id,
                 ai_config=ai_config,
+                roi=roi,
+                roi_enabled=roi_enabled,
+                detection_method=detection_method,
+                confidence_threshold=confidence_threshold,
+                class_masking_enabled=class_masking_enabled,
+                model_id=model_id,
+                counting_direction=counting_direction,
             )
             activity.add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
             handler._json({"ok": True, "job": job.to_dict()})
@@ -2616,7 +2632,7 @@ def _write_test_runtime_json(config: ConfigStore, data_dir: Path, tcfg: dict) ->
                 "p1": [parts[0], parts[1]],
                 "p2": [parts[2], parts[3]],
                 "flip": flip,
-                "mode": "roi" if (abs(parts[2] - parts[0]) >= 0.05 and abs(parts[3] - parts[1]) >= 0.05) else "line",
+                "mode": config.setting("test.line_mode") or "line",
             }
     except Exception:
         pass
@@ -2633,6 +2649,8 @@ def _write_test_runtime_json(config: ConfigStore, data_dir: Path, tcfg: dict) ->
         "detection": {
             "confidence_threshold": float(det.get("confidence_floor", 0.25)),
             "nms_iou_threshold": float(det.get("nms_threshold", 0.45)),
+            "class_masking_enabled": bool(det.get("class_masking_enabled", True)),
+            "conveyor_alias_fallback": bool(det.get("conveyor_alias_fallback", True)),
             "target_classes": list(det.get("allowed_classes") or []),
             "exclude_people_from_counts": det.get("target_mode") == "objects_only",
             "min_object_area_pct": float(det.get("min_object_area_pct", 0.25)),
@@ -3024,6 +3042,16 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
         preset_id = q_get("preset_id") or None
         cam_slot = q_get("camera_slot") or None
         line = q_get("line", "0.5,0.0,0.5,1.0")
+        roi = q_get("roi") or None
+        roi_enabled_q = q_get("roi_enabled")
+        roi_enabled = (roi_enabled_q in ("1", "true")) if roi_enabled_q else None
+        detection_method = q_get("detection_method") or None
+        conf_q = q_get("confidence_threshold")
+        confidence_threshold = float(conf_q) if conf_q else None
+        mask_q = q_get("class_masking_enabled")
+        class_masking_enabled = (mask_q in ("1", "true")) if mask_q else None
+        model_id = q_get("model_id") or None
+        counting_direction = q_get("counting_direction") or None
         flip = q_get("flip", "0") in ("1", "true")
         both_ways = q_get("both_ways", "1") not in ("0", "false")
         show_directions = q_get("show_directions", "0") in ("1", "true")
@@ -3049,6 +3077,13 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
                 show_directions=show_directions,
                 preset_id=preset_id,
                 ai_config=ai_config,
+                roi=roi,
+                roi_enabled=roi_enabled,
+                detection_method=detection_method,
+                confidence_threshold=confidence_threshold,
+                class_masking_enabled=class_masking_enabled,
+                model_id=model_id,
+                counting_direction=counting_direction,
             )
             state["activity"].add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
             handler._json({"ok": True, "job": job.to_dict(), "video_path": str(target_path)})
