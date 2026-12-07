@@ -2,6 +2,14 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 3: Corrected Existing-Pipeline Benchmark & Spatial Crossing Guard
+
+### Fixed & Verified
+- **Spatial-Overlap Duplicate Crossing Guard ([video_delivery_processor.py](src/video_delivery_processor.py)):** Replaced the retired-track window vulnerability in `_process_roi_test_build` with `smooth_centroid`, `class_aware=False` homogeneous packaging association, and an IoU/proximity spatial-overlap check on recent crossings (`<=1.0s`). Verified full 1,387-frame 7-bag regression (`WhatsApp_Video`): **`7 / 7` exact** (`in=7, out=0, tracks=13, raw=1011, acc=870`).
+- **Corrected Pipeline Multi-Model Benchmark ([phase3_corrected_baseline.md](../docs/benchmarks/phase3_corrected_baseline.md)):** Evaluated `yolov8s_world_logistics`, `yolov8m_world_logistics`, `yolov8m_world_512`, `yolox_s_coco`, and `bright_belt_motion` across `0.08–0.25` confidence and class masking ON/OFF. Confirmed `Product_counting` recovered `4–9` crossings (fixed vertical line), `EMPTY_BELT_STATIC` yielded `0` false counts, and brown jute / woven rice sacks (`Smart_Factory_AI`, `videoplayback_(1)`) remain undetected (`0` crossings) with existing `_boxes` vocabulary.
+
+---
+
 ## [2026-12-07] — Phase 2: Pipeline, Geometry, Timing, Class Masking & Test Mode Fixes
 
 ### Fixed
