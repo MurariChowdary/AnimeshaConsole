@@ -191,7 +191,7 @@ See [CHANGELOG.md](CHANGELOG.md) for chronological updates and [docs/benchmarks/
 | Phase | Feature / Scope | Status | Affected Components | Validation | Known Limitations | Git Ref |
 | :---: | :--- | :---: | :--- | :--- | :--- | :--- |
 | **1** | Baseline checkpoint, diagnostics & docs | **Completed** | `.gitignore`, `README.md`, `CHANGELOG.md`, `docs/benchmarks/` | Verified SHA-256 parity with `C:\Animesha\src\` & video decode/stage funnel | CPU-only host (`nvidia-smi` unavailable) | `animesha-pre-industrial-upgrade` (`281b844`) |
-| **2** | Pipeline fixes (ROI/line, synonyms, counting, timing, Test Mode stream, persistence) | Pending | `ai/object_detector.py`, `video_delivery_processor.py`, `unified_worker.py`, `site_api.py`, `web/app.js` | Pending | — | — |
+| **2** | Pipeline fixes (ROI/line, synonyms, counting, timing, Test Mode stream, persistence) | **Completed** | `video_pipeline_utils.py`, `ai/object_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `site_api.py`, `web/app.js` | `tests/test_phase2_pipeline.py` (5/5 passed), `py_compile`, `node --check` | Full-video multi-model benchmark runs in Phase 3 | Phase 2 commits on `feature/industrial-conveyor-detection` |
 | **3** | Benchmark corrected existing pipeline | Pending | `docs/benchmarks/` | Pending | — | — |
 | **4** | Industrial YOLO-World v2 models (`_industrial.onnx`) | Pending | `C:\Animesha\models\`, `ai/model_registry.py` | Pending | Zero-shot CLIP open-vocab may still struggle on heavily occluded sacks | — |
 | **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | Pending | `item_groups.py`, `ai/`, `video_delivery_processor.py`, `unified_worker.py` | Pending | — | — |

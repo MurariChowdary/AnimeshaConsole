@@ -2,6 +2,20 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 2: Pipeline, Geometry, Timing, Class Masking & Test Mode Fixes
+
+### Fixed
+- **Independent ROI vs Counting Line Geometry ([video_pipeline_utils.py](src/video_pipeline_utils.py), [video_delivery_processor.py](src/video_delivery_processor.py)):** Separated rectangular ROI cropping from virtual counting line orientation (`resolve_roi_and_line`). Vertical, horizontal, and diagonal lines are now preserved instead of being overwritten by 2D ROI boxes. Fixed `_process_test_build` to crop to ROI when ROI is enabled.
+- **Class Masking & Synonym Expansion ([ai/object_detector.py](src/ai/object_detector.py), [camera_ai_config.py](src/camera_ai_config.py)):** Extracted shared `expand_allowed_classes` and `is_class_allowed` helpers used across both `YOLOXObjectDetector` and `YOLOv8WorldObjectDetector`, plus `validate_ai_config()`. Retail aliases (`handbag`, `backpack`, `suitcase`) are now strictly opt-in (`conveyor_alias_fallback=True` on conveyor presets only), never global.
+- **Counting Semantics & Debounce Removal ([video_delivery_processor.py](src/video_delivery_processor.py)):** Stopped overwriting `total_count` with `sum(c.net for c in counts)` (`1 IN - 1 OUT` no longer collapses to `0`). Maintained independent `forward_count`, `reverse_count`, `total_crossings`, `net_count`, `unique_products`, and `production_count`. Removed the global 0.8s multi-track debounce in `_process_roi_test_build`.
+- **Video Timing & Stream Routing ([unified_worker.py](src/unified_worker.py), [site_api.py](src/site_api.py), [web/app.js](src/web/app.js)):** Added `VideoTimestampClock` preferring monotonic decoder PTS (`CAP_PROP_POS_MSEC`) with FPS fallback and clean tracker reset on video loop wrap. Fixed Test Mode video view and line editor to route via `statusRes.stream_slot` (`__test_video__`) and `/api/deliveries/video_frame`.
+- **Job Diagnostic Persistence ([video_delivery_processor.py](src/video_delivery_processor.py)):** Persisted and reloaded cumulative funnel counts, model metadata, ROI/line config, latencies, and actionable zero-count diagnostic explanations cleanly in `video_jobs.json`.
+
+### Verified
+- Added [tests/test_phase2_pipeline.py](tests/test_phase2_pipeline.py): 5/5 tests passed (`resolve_roi_and_line`, class masking & synonyms, `<0.8s` consecutive crossings + net/total split, monotonic PTS/loop clock, `VideoJob` persistence + legacy compatibility), plus `py_compile` and `node --check`.
+
+---
+
 ## [2026-12-07] — Phase 1: Baseline Checkpoint & Conveyor Diagnostic Audit
 
 ### Baseline & Branching
