@@ -669,6 +669,10 @@ class UnifiedCameraWorker:
         last_cfg_poll = 0.0
         cached_detections: List[Detection] = []
 
+        from .video_pipeline_utils import VideoTimestampClock
+        video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0) if is_file_source else 25.0
+        video_clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True) if is_file_source else None
+
         try:
             while self.running:
                 if self.max_frames is not None and total_frames_processed >= self.max_frames:
@@ -678,6 +682,10 @@ class UnifiedCameraWorker:
                 if not ok or frame is None:
                     if is_file_source and self.loop_file:
                         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        if video_clock is not None:
+                            video_clock.on_loop()
+                        self._reset_transient_tracking_state()
+                        cached_detections = []
                         ok, frame = cap.read()
                     if not ok or frame is None:
                         if self.max_frames is not None or (is_file_source and not self.loop_file):
@@ -688,17 +696,22 @@ class UnifiedCameraWorker:
                             cap = ResilientCapture(self.source, drain=True)
                         continue
 
-                now = time.time()
+                wall_now = time.time()
                 frame_count += 1
                 total_frames_processed += 1
-                if now - t0 >= 1.0:
-                    self.fps = frame_count / (now - t0)
+                if is_file_source and video_clock is not None:
+                    pos_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+                    now = video_clock.next_timestamp(pos_ms, total_frames_processed)
+                else:
+                    now = wall_now
+                if wall_now - t0 >= 1.0:
+                    self.fps = frame_count / (wall_now - t0)
                     frame_count = 0
-                    t0 = now
+                    t0 = wall_now
 
                 # Per-camera config hot-check (every 1.0s, zero impact on other cameras)
-                if now - last_cfg_poll >= 1.0:
-                    last_cfg_poll = now
+                if wall_now - last_cfg_poll >= 1.0:
+                    last_cfg_poll = wall_now
                     try:
                         new_cfg, new_line, new_preset = self._load_camera_record()
                         new_raw_hash = hashlib.sha1(
@@ -720,13 +733,14 @@ class UnifiedCameraWorker:
                     cached_detections = []
                     self._cached_detections_reset = False
                 if total_frames_processed == 1 or (total_frames_processed % stride == 0) or not cached_detections and total_frames_processed == 1:
+                    masking_on = bool(det_cfg.get("class_masking_enabled", True)) and bool(det_cfg.get("target_classes"))
                     inf_res: InferenceResult = self.detector.detect(
                         frame,
                         confidence_threshold=float(det_cfg.get("confidence_threshold", 0.25)),
                         roi=self.roi_box,
                         containment_filter_enabled=bool(det_cfg.get("containment_filter_enabled", False)),
                         containment_threshold=float(det_cfg.get("containment_iou_threshold", 0.60)),
-                        class_masking_enabled=bool(det_cfg.get("target_classes")),
+                        class_masking_enabled=masking_on,
                         allowed_classes=det_cfg.get("target_classes") or None,
                         nms_threshold=float(det_cfg.get("nms_iou_threshold", 0.45)),
                         duplicate_iou_threshold=float(det_cfg.get("duplicate_iou_threshold", 0.35)),
@@ -734,6 +748,7 @@ class UnifiedCameraWorker:
                         max_object_height_pct=float(det_cfg.get("max_object_height_pct", 80.0)),
                         min_aspect_ratio=float(det_cfg.get("min_aspect_ratio", 0.20)),
                         max_aspect_ratio=float(det_cfg.get("max_aspect_ratio", 4.5)),
+                        conveyor_alias_fallback=bool(det_cfg.get("conveyor_alias_fallback", False)),
                     )
                     self.latency_ms = inf_res.inference_time_ms
                     cached_detections = inf_res.detections
@@ -747,10 +762,10 @@ class UnifiedCameraWorker:
                             for k in ("rejected_class", "rejected_nms", "rejected_size", "rejected_containment")
                         }
                     det_frames += 1
-                    if now - det_t0 >= 1.0:
-                        self.det_fps = det_frames / (now - det_t0)
+                    if wall_now - det_t0 >= 1.0:
+                        self.det_fps = det_frames / (wall_now - det_t0)
                         det_frames = 0
-                        det_t0 = now
+                        det_t0 = wall_now
 
                 # Filter excluded person tracks if configured for counting
                 det_for_track = cached_detections
