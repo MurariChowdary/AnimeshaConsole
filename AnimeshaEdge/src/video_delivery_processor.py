@@ -21,6 +21,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -28,6 +29,12 @@ from typing import Any
 
 import cv2
 import numpy as np
+
+from .video_pipeline_utils import (
+    VideoTimestampClock,
+    compute_counting_summary,
+    resolve_roi_and_line,
+)
 
 log = logging.getLogger("video_processor")
 
@@ -40,13 +47,54 @@ BELT_PICTURES_DIR = DATA_DIR / "belt_items"
 JOBS_STORE_PATH = DATA_DIR / "video_jobs.json"
 
 
+def _build_diagnostic_message(job: VideoJob) -> str:
+    """Return an actionable diagnostic summary when detections or crossings are zero."""
+    if job.error:
+        return f"Processing failed: {job.error}"
+    if job.frames_decoded <= 0:
+        return "Video decoding failed: no readable frames extracted."
+    if job.total_crossings > 0:
+        return (
+            f"Pipeline healthy: {job.confirmed_tracks} confirmed track(s), "
+            f"{job.total_crossings} crossing(s) (IN={job.forward_count}, OUT={job.reverse_count}, "
+            f"Net={job.net_count})."
+        )
+    if job.raw_detections == 0 and job.motion_candidates == 0:
+        return (
+            f"Zero raw detections across {job.frames_processed} processed frames using model "
+            f"'{job.loaded_model or job.model_id or 'default'}'. Try lowering confidence threshold "
+            f"(e.g. 0.10-0.15), switching to an industrial sack model, or testing Motion Assisted / Hybrid mode."
+        )
+    if job.raw_detections > 0 and job.passed_class == 0 and job.rejected_reasons.get("rejected_class", 0) > 0:
+        return (
+            f"Blocked by class masking: {job.raw_detections} raw detection(s) rejected by allowed class filter. "
+            f"Disable class masking or include the predicted classes."
+        )
+    if job.raw_detections > 0 and job.accepted_detections == 0:
+        return (
+            f"All {job.raw_detections} raw detection(s) filtered out (NMS/size/containment: "
+            f"{job.rejected_reasons}). Adjust size/aspect or ROI bounds."
+        )
+    if job.accepted_detections > 0 and job.confirmed_tracks == 0:
+        return (
+            f"Tracking gap: {job.accepted_detections} accepted detection(s) failed to form confirmed tracks. "
+            f"Lower tracker min_hits or check frame stride / intermittent detections."
+        )
+    if job.confirmed_tracks > 0 and job.total_crossings == 0:
+        return (
+            f"No directional line crossings: {job.confirmed_tracks} confirmed track(s) did not cross line "
+            f"[{job.line}]. Verify counting line orientation intersects conveyor flow."
+        )
+    return "No counting events recorded."
+
+
 @dataclass
 class VideoJob:
     job_id: str
     video_name: str
     video_path: str
     ref: str
-    build: str  # "live" | "test"
+    build: str  # "live" | "test" | "roi_test"
     status: str = "queued"  # "queued" | "processing" | "completed" | "error"
     current_frame: int = 0
     total_frames: int = 0
@@ -60,6 +108,8 @@ class VideoJob:
     created_at: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     finished_at: str | None = None
     line: str = "0.5,0.0,0.5,1.0"
+    roi: str | None = None
+    roi_enabled: bool = False
     flip: bool = False
     both_ways: bool = True
     pacing: str = "realtime"
@@ -68,10 +118,44 @@ class VideoJob:
     preset_id: str | None = None
     ai_config: dict[str, Any] | None = None
     loaded_model: str = ""
+    model_id: str = ""
+    model_version: str = ""
+    detection_method: str = "ai"  # "ai" | "motion" | "hybrid"
+    confidence_threshold: float | None = None
+    class_masking_enabled: bool | None = None
+    counting_direction: str = "both"
+    production_direction: str = "both"
+    video_width: int = 0
+    video_height: int = 0
+    video_fps: float = 0.0
+    video_duration_sec: float = 0.0
+    orientation: str = ""
+    decode_status: str = ""
+    frames_decoded: int = 0
+    frames_processed: int = 0
     raw_detections: int = 0
+    passed_confidence: int = 0
+    passed_class: int = 0
+    passed_roi: int = 0
     accepted_detections: int = 0
     rejected_detections: int = 0
     rejected_reasons: dict[str, int] = field(default_factory=dict)
+    last_raw_detections: int = 0
+    last_accepted_detections: int = 0
+    motion_candidates: int = 0
+    validated_motion_candidates: int = 0
+    fused_detections: int = 0
+    confirmed_tracks: int = 0
+    forward_count: int = 0
+    reverse_count: int = 0
+    total_crossings: int = 0
+    net_count: int = 0
+    unique_products: int = 0
+    production_count: int = 0
+    avg_latency_ms: float = 0.0
+    peak_latency_ms: float = 0.0
+    diagnostic_message: str = ""
+    job_config: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         has_live = (BELT_PICTURES_DIR / self.ref / "live_annotated.jpg").exists()
@@ -83,6 +167,13 @@ class VideoJob:
             "build": self.build,
             "preset_id": self.preset_id,
             "loaded_model": self.loaded_model,
+            "model_id": self.model_id,
+            "model_version": self.model_version,
+            "detection_method": self.detection_method,
+            "confidence_threshold": self.confidence_threshold,
+            "class_masking_enabled": self.class_masking_enabled,
+            "counting_direction": self.counting_direction,
+            "production_direction": self.production_direction,
             "status": self.status,
             "current_frame": self.current_frame,
             "total_frames": self.total_frames,
@@ -91,18 +182,49 @@ class VideoJob:
             "in_count": self.in_count,
             "out_count": self.out_count,
             "total_count": self.total_count,
+            "forward_count": self.forward_count,
+            "reverse_count": self.reverse_count,
+            "total_crossings": self.total_crossings,
+            "net_count": self.net_count,
+            "unique_products": self.unique_products,
+            "production_count": self.production_count,
             "categories_count": self.categories_count,
             "error": self.error,
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "line": self.line,
+            "roi": self.roi,
+            "roi_enabled": self.roi_enabled,
+            "flip": self.flip,
+            "both_ways": self.both_ways,
             "pacing": self.pacing,
             "show_directions": self.show_directions,
             "active_items_count": self.active_items_count,
+            "video_width": self.video_width,
+            "video_height": self.video_height,
+            "video_fps": round(self.video_fps, 2),
+            "video_duration_sec": round(self.video_duration_sec, 2),
+            "orientation": self.orientation,
+            "decode_status": self.decode_status,
+            "frames_decoded": self.frames_decoded,
+            "frames_processed": self.frames_processed,
             "raw_detections": self.raw_detections,
+            "passed_confidence": self.passed_confidence,
+            "passed_class": self.passed_class,
+            "passed_roi": self.passed_roi,
             "accepted_detections": self.accepted_detections,
             "rejected_detections": self.rejected_detections,
             "rejected_reasons": self.rejected_reasons,
+            "last_raw_detections": self.last_raw_detections,
+            "last_accepted_detections": self.last_accepted_detections,
+            "motion_candidates": self.motion_candidates,
+            "validated_motion_candidates": self.validated_motion_candidates,
+            "fused_detections": self.fused_detections,
+            "confirmed_tracks": self.confirmed_tracks,
+            "avg_latency_ms": round(self.avg_latency_ms, 2),
+            "peak_latency_ms": round(self.peak_latency_ms, 2),
+            "diagnostic_message": self.diagnostic_message,
+            "job_config": self.job_config,
             "live_frame_url": f"{live_rel}?t={int(time.time()*1000)}" if has_live else None,
         }
 
@@ -127,6 +249,12 @@ class VideoDeliveryProcessor:
                 with open(JOBS_STORE_PATH, "r", encoding="utf-8") as f:
                     raw = json.load(f)
                     for item in raw:
+                        in_c = int(item.get("in_count", 0))
+                        out_c = int(item.get("out_count", 0))
+                        fwd_c = int(item.get("forward_count", in_c))
+                        rev_c = int(item.get("reverse_count", out_c))
+                        tot_x = int(item.get("total_crossings", fwd_c + rev_c))
+                        tot_c = int(item.get("total_count", tot_x))
                         job = VideoJob(
                             job_id=item["job_id"],
                             video_name=item.get("video_name", ""),
@@ -138,19 +266,61 @@ class VideoDeliveryProcessor:
                             total_frames=item.get("total_frames", 0),
                             progress_percent=item.get("progress_percent", 0.0),
                             fps=item.get("fps", 0.0),
-                            in_count=item.get("in_count", 0),
-                            out_count=item.get("out_count", 0),
-                            total_count=item.get("total_count", 0),
+                            in_count=in_c,
+                            out_count=out_c,
+                            total_count=tot_c,
                             categories_count=item.get("categories_count", 0),
                             error=item.get("error"),
                             created_at=item.get("created_at", ""),
                             finished_at=item.get("finished_at"),
                             line=item.get("line", "0.5,0.0,0.5,1.0"),
-                            flip=item.get("flip", False),
-                            both_ways=item.get("both_ways", True),
+                            roi=item.get("roi"),
+                            roi_enabled=bool(item.get("roi_enabled", False)),
+                            flip=bool(item.get("flip", False)),
+                            both_ways=bool(item.get("both_ways", True)),
                             pacing=item.get("pacing", "realtime"),
-                            show_directions=item.get("show_directions", False),
-                            active_items_count=item.get("active_items_count", 0),
+                            show_directions=bool(item.get("show_directions", False)),
+                            active_items_count=int(item.get("active_items_count", 0)),
+                            preset_id=item.get("preset_id"),
+                            loaded_model=item.get("loaded_model", ""),
+                            model_id=item.get("model_id", ""),
+                            model_version=item.get("model_version", ""),
+                            detection_method=item.get("detection_method", "ai"),
+                            confidence_threshold=item.get("confidence_threshold"),
+                            class_masking_enabled=item.get("class_masking_enabled"),
+                            counting_direction=item.get("counting_direction", "both"),
+                            production_direction=item.get("production_direction", "both"),
+                            video_width=int(item.get("video_width", 0)),
+                            video_height=int(item.get("video_height", 0)),
+                            video_fps=float(item.get("video_fps", 0.0)),
+                            video_duration_sec=float(item.get("video_duration_sec", 0.0)),
+                            orientation=item.get("orientation", ""),
+                            decode_status=item.get("decode_status", ""),
+                            frames_decoded=int(item.get("frames_decoded", 0)),
+                            frames_processed=int(item.get("frames_processed", 0)),
+                            raw_detections=int(item.get("raw_detections", 0)),
+                            passed_confidence=int(item.get("passed_confidence", 0)),
+                            passed_class=int(item.get("passed_class", 0)),
+                            passed_roi=int(item.get("passed_roi", 0)),
+                            accepted_detections=int(item.get("accepted_detections", 0)),
+                            rejected_detections=int(item.get("rejected_detections", 0)),
+                            rejected_reasons=dict(item.get("rejected_reasons") or {}),
+                            last_raw_detections=int(item.get("last_raw_detections", 0)),
+                            last_accepted_detections=int(item.get("last_accepted_detections", 0)),
+                            motion_candidates=int(item.get("motion_candidates", 0)),
+                            validated_motion_candidates=int(item.get("validated_motion_candidates", 0)),
+                            fused_detections=int(item.get("fused_detections", 0)),
+                            confirmed_tracks=int(item.get("confirmed_tracks", 0)),
+                            forward_count=fwd_c,
+                            reverse_count=rev_c,
+                            total_crossings=tot_x,
+                            net_count=int(item.get("net_count", fwd_c - rev_c)),
+                            unique_products=int(item.get("unique_products", tot_x)),
+                            production_count=int(item.get("production_count", tot_c)),
+                            avg_latency_ms=float(item.get("avg_latency_ms", 0.0)),
+                            peak_latency_ms=float(item.get("peak_latency_ms", 0.0)),
+                            diagnostic_message=item.get("diagnostic_message", ""),
+                            job_config=dict(item.get("job_config") or {}),
                         )
                         # If a job was left in "processing" state when server died/restarted, mark as error
                         if job.status == "processing":
@@ -228,13 +398,20 @@ class VideoDeliveryProcessor:
         show_directions: bool = False,
         preset_id: str | None = None,
         ai_config: dict[str, Any] | None = None,
+        roi: str | None = None,
+        roi_enabled: bool | None = None,
+        detection_method: str | None = None,
+        confidence_threshold: float | None = None,
+        class_masking_enabled: bool | None = None,
+        model_id: str | None = None,
+        counting_direction: str | None = None,
     ) -> VideoJob:
         vpath = Path(video_path)
         if not vpath.exists():
             raise FileNotFoundError(f"Video file does not exist: {vpath}")
 
         # Resolve unified AI configuration when preset_id is passed
-        resolved_cfg = ai_config
+        resolved_cfg = copy.deepcopy(ai_config) if ai_config is not None else None
         if resolved_cfg is None and preset_id:
             try:
                 from .config_store import ConfigStore
@@ -243,11 +420,65 @@ class VideoDeliveryProcessor:
                 presets = {p["preset_id"]: p["config"] for p in cs.list_ai_presets()}
                 cs.close()
                 if preset_id in presets:
-                    resolved_cfg = presets[preset_id]
+                    resolved_cfg = copy.deepcopy(presets[preset_id])
                 elif preset_id in BUILTIN_PRESETS:
-                    resolved_cfg = BUILTIN_PRESETS[preset_id]["config"]
+                    resolved_cfg = copy.deepcopy(BUILTIN_PRESETS[preset_id]["config"])
             except Exception:
                 pass
+
+        # Apply explicit per-job overrides onto resolved_cfg cleanly without mutating stored presets
+        has_explicit_ai_override = any(
+            v is not None for v in (confidence_threshold, class_masking_enabled, model_id, detection_method)
+        )
+        if resolved_cfg is None and has_explicit_ai_override:
+            try:
+                from .camera_ai_config import BUILTIN_PRESETS
+                resolved_cfg = copy.deepcopy(BUILTIN_PRESETS["conveyor_standard_neural"]["config"])
+            except Exception:
+                resolved_cfg = None
+
+        if resolved_cfg is not None:
+            if model_id:
+                resolved_cfg.setdefault("model", {})["model_id"] = str(model_id).strip()
+                resolved_cfg["model"].pop("file_name", None)
+            if confidence_threshold is not None:
+                resolved_cfg.setdefault("detection", {})["confidence_threshold"] = float(confidence_threshold)
+            if class_masking_enabled is not None:
+                resolved_cfg.setdefault("detection", {})["class_masking_enabled"] = bool(class_masking_enabled)
+            if roi_enabled is not None:
+                resolved_cfg.setdefault("roi", {})["enabled"] = bool(roi_enabled)
+            if roi:
+                try:
+                    rp = [float(x.strip()) for x in str(roi).split(",")]
+                    if len(rp) == 4:
+                        resolved_cfg.setdefault("roi", {})["bounds"] = rp
+                        if roi_enabled is None:
+                            resolved_cfg["roi"]["enabled"] = True
+                except Exception:
+                    pass
+            if counting_direction:
+                resolved_cfg.setdefault("counting", {})["direction"] = str(counting_direction).lower()
+
+        eff_method = (detection_method or "").strip().lower()
+        if not eff_method:
+            if resolved_cfg is not None:
+                mot_m = (resolved_cfg.get("motion", {}).get("mode") or "off").lower()
+                mod_m = (resolved_cfg.get("model", {}).get("model_id") or "").lower()
+                if mot_m == "bright_belt" or mod_m == "bright_belt_motion":
+                    eff_method = "motion"
+                elif mot_m in ("hybrid", "mog2_assist"):
+                    eff_method = "hybrid"
+                else:
+                    eff_method = "ai"
+            elif build.lower() == "live":
+                eff_method = "motion"
+            else:
+                eff_method = "ai"
+
+        eff_roi_enabled = bool(roi_enabled) if roi_enabled is not None else (
+            bool((resolved_cfg or {}).get("roi", {}).get("enabled", False)) if not roi else True
+        )
+        eff_dir = (counting_direction or (resolved_cfg or {}).get("counting", {}).get("direction") or ("both" if both_ways else "in")).lower()
 
         # Ensure unique job id
         job_id = f"job-{int(time.time())}-{uuid.uuid4().hex[:6]}"
@@ -260,12 +491,33 @@ class VideoDeliveryProcessor:
             ref=safe_ref,
             build=build.lower(),
             line=line,
+            roi=roi,
+            roi_enabled=eff_roi_enabled,
             flip=flip,
             both_ways=both_ways,
             pacing=pacing.lower(),
             show_directions=show_directions,
             preset_id=preset_id,
             ai_config=resolved_cfg,
+            detection_method=eff_method,
+            confidence_threshold=confidence_threshold,
+            class_masking_enabled=class_masking_enabled,
+            model_id=str(model_id or (resolved_cfg or {}).get("model", {}).get("model_id") or ""),
+            counting_direction=eff_dir,
+            production_direction=eff_dir if eff_dir in ("in", "out") else "in",
+            job_config={
+                "build": build.lower(),
+                "preset_id": preset_id,
+                "detection_method": eff_method,
+                "line": line,
+                "roi": roi,
+                "roi_enabled": eff_roi_enabled,
+                "flip": flip,
+                "counting_direction": eff_dir,
+                "confidence_threshold": confidence_threshold,
+                "class_masking_enabled": class_masking_enabled,
+                "model_id": str(model_id or (resolved_cfg or {}).get("model", {}).get("model_id") or ""),
+            },
         )
 
         with self._lock:
@@ -279,31 +531,46 @@ class VideoDeliveryProcessor:
     def _run_job(self, job: VideoJob) -> None:
         """Background worker executing the chosen pipeline on the video."""
         job.status = "processing"
-        log.info(f"Starting video processing job {job.job_id} on {job.video_name} (Build: {job.build}, Preset: {job.preset_id})")
+        log.info(
+            f"Starting video processing job {job.job_id} on {job.video_name} "
+            f"(Build: {job.build}, Method: {job.detection_method}, Preset: {job.preset_id})"
+        )
         self._save_jobs()
 
         cap = cv2.VideoCapture(job.video_path)
         if not cap.isOpened():
             job.status = "error"
+            job.decode_status = "failed"
             job.error = f"OpenCV could not open video: {job.video_name}"
+            job.diagnostic_message = job.error
             log.error(job.error)
             self._save_jobs()
             return
 
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        video_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        video_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if video_fps <= 0 or not math.isfinite(video_fps):
+            video_fps = 25.0
+        vw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        vh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         job.total_frames = max(1, total_frames)
+        job.video_width = vw
+        job.video_height = vh
+        job.video_fps = video_fps
+        job.video_duration_sec = (total_frames / video_fps) if total_frames > 0 else 0.0
+        job.orientation = "Portrait" if vh > vw else "Landscape"
+        job.decode_status = "ok"
 
         try:
             if job.ai_config is not None:
                 mot_mode = (job.ai_config.get("motion", {}).get("mode") or "off").lower()
                 mod_id = (job.ai_config.get("model", {}).get("model_id") or "").lower()
-                if mot_mode == "bright_belt" or mod_id == "bright_belt_motion":
+                if (job.detection_method == "motion" or mot_mode == "bright_belt" or mod_id == "bright_belt_motion") and job.detection_method != "hybrid":
                     job.loaded_model = "bright_belt_motion"
                     self._process_live_build(cap, job, video_fps)
                 else:
                     self._process_unified_ai_config(cap, job, video_fps)
-            elif job.build == "live":
+            elif job.build == "live" or job.detection_method == "motion":
                 self._process_live_build(cap, job, video_fps)
             elif job.build in ("roi_test", "roi-test", "roi"):
                 self._process_roi_test_build(cap, job, video_fps)
@@ -313,7 +580,12 @@ class VideoDeliveryProcessor:
             job.status = "completed"
             job.progress_percent = 100.0
             job.finished_at = datetime.now().isoformat(timespec="seconds")
-            log.info(f"Video job {job.job_id} completed successfully: {job.total_count} items counted into {job.ref}")
+            if not job.diagnostic_message:
+                job.diagnostic_message = _build_diagnostic_message(job)
+            log.info(
+                f"Video job {job.job_id} completed: {job.total_crossings} crossings "
+                f"(IN={job.forward_count}, OUT={job.reverse_count}, Net={job.net_count}) into {job.ref}"
+            )
 
             # Stitch contact sheet grid for the delivery if items were recorded
             self._generate_stitched_sheet(job.ref)
@@ -321,6 +593,7 @@ class VideoDeliveryProcessor:
         except Exception as e:
             job.status = "error"
             job.error = str(e)
+            job.diagnostic_message = _build_diagnostic_message(job)
             job.finished_at = datetime.now().isoformat(timespec="seconds")
             log.exception(f"Error during video processing job {job.job_id}: {e}")
         finally:
@@ -371,7 +644,10 @@ class VideoDeliveryProcessor:
 
         detector = mreg.get_provider(mod_cfg["model_id"], input_size=int(mod_cfg.get("input_size") or 640))
         tracker = treg.get_tracker(trk_cfg["tracker_id"])
+        if hasattr(tracker, "reset"):
+            tracker.reset()
         job.loaded_model = mod_cfg["file_name"] or mod_cfg["model_id"]
+        job.model_id = mod_cfg["model_id"]
 
         for attr in ("high_threshold", "low_threshold", "iou_gate", "max_age_seconds"):
             if hasattr(tracker, attr) and attr in trk_cfg:
@@ -381,32 +657,20 @@ class VideoDeliveryProcessor:
         if hasattr(tracker, "class_aware") and "class_aware" in trk_cfg:
             setattr(tracker, "class_aware", bool(trk_cfg["class_aware"]))
 
-        # Parse line/ROI from job.line if drawn in UI, else from ai_config["roi"]
-        roi_box = None
-        parts = []
-        try:
-            parts = [float(x.strip()) for x in job.line.split(",")]
-        except Exception:
-            parts = [0.5, 0.0, 0.5, 1.0]
-
-        is_2d_roi = len(parts) == 4 and abs(parts[2] - parts[0]) >= 0.05 and abs(parts[3] - parts[1]) >= 0.05
-        if is_2d_roi:
-            rx1, ry1 = min(parts[0], parts[2]), min(parts[1], parts[3])
-            rx2, ry2 = max(parts[0], parts[2]), max(parts[1], parts[3])
-            if roi_cfg.get("enabled"):
-                roi_box = BoundingBox(rx1, ry1, rx2, ry2)
-            ey = ry1 + (ry2 - ry1) * (0.35 if job.flip else 0.55)
-            p1, p2 = (rx1, ey), (rx2, ey)
-        elif len(parts) == 4:
-            p1, p2 = (parts[0], parts[1]), (parts[2], parts[3])
-            if roi_cfg.get("enabled") and len(roi_cfg.get("bounds") or []) == 4:
-                b = roi_cfg["bounds"]
-                roi_box = BoundingBox(min(b[0], b[2]), min(b[1], b[3]), max(b[0], b[2]), max(b[1], b[3]))
-        else:
-            p1, p2 = (0.15, 0.55), (0.85, 0.55)
-
-        if job.flip:
-            p1, p2 = p2, p1
+        # Resolve independent ROI and counting line (never overwrite vertical/diagonal user lines)
+        legacy_2d = job.build in ("roi_test", "roi-test", "roi") and not job.roi
+        roi_tuple, (p1, p2), _ = resolve_roi_and_line(
+            job.line,
+            roi_raw=job.roi,
+            roi_enabled=job.roi_enabled if job.roi else None,
+            ai_config=cfg,
+            flip=job.flip,
+            legacy_roi_mode=legacy_2d,
+        )
+        roi_box = BoundingBox(*roi_tuple) if roi_tuple else None
+        job.roi_enabled = roi_box is not None
+        if roi_tuple:
+            job.roi = f"{roi_tuple[0]:.4f},{roi_tuple[1]:.4f},{roi_tuple[2]:.4f},{roi_tuple[3]:.4f}"
 
         vl = VirtualLine(float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]), margin_norm=0.05)
         counting_engine = DirectionalCountingEngine(
@@ -434,6 +698,14 @@ class VideoDeliveryProcessor:
         last_save = 0.0
         stride = max(1, int(mod_cfg.get("frame_stride", 1)))
         cached_dets = []
+        clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True)
+        confirmed_tids: set[int] = set()
+        counted_tids: set[int] = set()
+        latencies: list[float] = []
+        masking_on = bool(det_cfg.get("class_masking_enabled", True)) and bool(det_cfg.get("target_classes"))
+        alias_fallback = bool(det_cfg.get("conveyor_alias_fallback", False))
+        job.confidence_threshold = float(det_cfg.get("confidence_threshold", 0.25))
+        job.class_masking_enabled = masking_on
 
         try:
             while True:
@@ -442,18 +714,19 @@ class VideoDeliveryProcessor:
                 if not ok or frame is None:
                     break
 
-                video_ts = frame_idx / max(1.0, video_fps)
                 frame_idx += 1
+                job.frames_decoded = frame_idx
+                video_ts = clock.next_timestamp(cap.get(cv2.CAP_PROP_POS_MSEC), frame_idx)
                 fh, fw = frame.shape[:2]
 
-                if frame_idx % stride == 1 or stride == 1 or not cached_dets:
+                if frame_idx == 1 or frame_idx % stride == 0:
                     inf_res = detector.detect(
                         frame,
                         confidence_threshold=float(det_cfg.get("confidence_threshold", 0.25)),
                         roi=roi_box,
                         containment_filter_enabled=bool(det_cfg.get("containment_filter_enabled", False)),
                         containment_threshold=float(det_cfg.get("containment_iou_threshold", 0.60)),
-                        class_masking_enabled=bool(det_cfg.get("target_classes")),
+                        class_masking_enabled=masking_on,
                         allowed_classes=det_cfg.get("target_classes") or None,
                         nms_threshold=float(det_cfg.get("nms_iou_threshold", 0.45)),
                         duplicate_iou_threshold=float(det_cfg.get("duplicate_iou_threshold", 0.35)),
@@ -461,16 +734,30 @@ class VideoDeliveryProcessor:
                         max_object_height_pct=float(det_cfg.get("max_object_height_pct", 80.0)),
                         min_aspect_ratio=float(det_cfg.get("min_aspect_ratio", 0.20)),
                         max_aspect_ratio=float(det_cfg.get("max_aspect_ratio", 4.5)),
+                        conveyor_alias_fallback=alias_fallback,
                     )
+                    job.frames_processed += 1
+                    lat = float(inf_res.inference_time_ms or 0.0)
+                    latencies.append(lat)
+                    job.peak_latency_ms = max(job.peak_latency_ms, lat)
+                    job.avg_latency_ms = sum(latencies) / len(latencies)
+
                     cached_dets = inf_res.detections
                     diag = inf_res.diagnostics or {}
-                    job.raw_detections = int(diag.get("raw_candidates", len(cached_dets)))
-                    job.accepted_detections = len(cached_dets)
-                    job.rejected_detections = max(0, job.raw_detections - job.accepted_detections)
-                    job.rejected_reasons = {
-                        k: int(diag.get(k, 0))
-                        for k in ("rejected_class", "rejected_nms", "rejected_size", "rejected_containment")
-                    }
+                    raw_n = int(diag.get("raw_candidates", len(cached_dets)))
+                    pass_conf = int(diag.get("passed_confidence", raw_n))
+                    pass_cls = int(diag.get("passed_class", len(cached_dets)))
+                    acc_n = len(cached_dets)
+                    job.last_raw_detections = raw_n
+                    job.last_accepted_detections = acc_n
+                    job.raw_detections += raw_n
+                    job.passed_confidence += pass_conf
+                    job.passed_class += pass_cls
+                    job.passed_roi += acc_n
+                    job.accepted_detections += acc_n
+                    job.rejected_detections += max(0, raw_n - acc_n)
+                    for k in ("rejected_class", "rejected_nms", "rejected_size", "rejected_containment"):
+                        job.rejected_reasons[k] = job.rejected_reasons.get(k, 0) + int(diag.get(k, 0))
 
                 det_for_track = cached_dets
                 if det_cfg.get("exclude_people_from_counts"):
@@ -478,6 +765,10 @@ class VideoDeliveryProcessor:
 
                 tracks = tracker.update(det_for_track, timestamp=video_ts)
                 job.active_items_count = len(tracks)
+                for t in tracks:
+                    if getattr(t, "hits", 0) >= int(trk_cfg.get("min_hits", 2)):
+                        confirmed_tids.add(t.track_id)
+                job.confirmed_tracks = len(confirmed_tids)
 
                 if cnt_cfg.get("enabled", True):
                     crossings = counting_engine.update(tracks, timestamp=video_ts, frame_width=fw, frame_height=fh)
@@ -515,11 +806,21 @@ class VideoDeliveryProcessor:
                             store, delivery_id, evt.track_id, d_low, snap_rel, fp,
                             evt.class_name, camera_id="unified-video", video_time=round(video_ts, 2)
                         )
+                        counted_tids.add(evt.track_id)
                         if d_low == "in":
                             job.in_count += 1
                         else:
                             job.out_count += 1
-                        job.total_count += 1
+                        summary = compute_counting_summary(
+                            job.in_count, job.out_count, len(counted_tids), job.production_direction
+                        )
+                        job.forward_count = summary["forward_count"]
+                        job.reverse_count = summary["reverse_count"]
+                        job.total_crossings = summary["total_crossings"]
+                        job.net_count = summary["net_count"]
+                        job.unique_products = summary["unique_products"]
+                        job.production_count = summary["production_count"]
+                        job.total_count = summary["total_crossings"]
 
                 cur_t = time.time()
                 if cur_t - last_live_update >= 0.05:
@@ -573,7 +874,16 @@ class VideoDeliveryProcessor:
 
             store.end_delivery(delivery_id)
             counts = store.counts(delivery_id)
-            job.total_count = sum(c.net for c in counts)
+            summary = compute_counting_summary(
+                job.in_count, job.out_count, len(counted_tids), job.production_direction
+            )
+            job.forward_count = summary["forward_count"]
+            job.reverse_count = summary["reverse_count"]
+            job.total_crossings = summary["total_crossings"]
+            job.net_count = summary["net_count"]
+            job.unique_products = summary["unique_products"]
+            job.production_count = summary["production_count"]
+            job.total_count = summary["total_crossings"]
             job.categories_count = len(counts)
         finally:
             store.close()
@@ -586,14 +896,8 @@ class VideoDeliveryProcessor:
         from .item_groups import BrightItemDetector, CountingLine, GroupStore, ItemStage
         from .item_fingerprint import LookModel
 
-        # Parse counting line
-        try:
-            parts = [float(x.strip()) for x in job.line.split(",")]
-            p1 = (parts[0], parts[1])
-            p2 = (parts[2], parts[3])
-        except Exception:
-            p1, p2 = (0.5, 0.0), (0.5, 1.0)
-
+        # Parse counting line independently from ROI
+        _, (p1, p2), _ = resolve_roi_and_line(job.line, flip=job.flip, legacy_roi_mode=False)
         counting_line = CountingLine(p1, p2, band=0.08, flip=job.flip)
         store = GroupStore(BELT_DB_PATH)
         delivery_id, _ = store.start_delivery(job.ref, "video-live", None)
@@ -656,11 +960,10 @@ class VideoDeliveryProcessor:
 
         frame_idx = 0
         t0 = time.time()
-        clock_start = time.time()
+        clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True)
         last_progress_update = 0.0
         last_live_update = 0.0
         last_save = 0.0
-        last_live_update = 0.0
 
         try:
             while True:
@@ -669,8 +972,10 @@ class VideoDeliveryProcessor:
                 if not ok or frame is None:
                     break
 
-                now = clock_start + frame_idx / max(1.0, video_fps)
                 frame_idx += 1
+                now = clock.next_timestamp(cap.get(cv2.CAP_PROP_POS_MSEC), frame_idx)
+                job.frames_decoded = frame_idx
+                job.frames_processed = frame_idx
 
                 stage.track(frame, now)
                 stage.cross(frame.shape, now)
@@ -738,7 +1043,16 @@ class VideoDeliveryProcessor:
                         counts = store.counts(delivery_id)
                         job.in_count = sum(c.received for c in counts)
                         job.out_count = sum(c.returned for c in counts)
-                        job.total_count = sum(c.net for c in counts)
+                        summary = compute_counting_summary(
+                            job.in_count, job.out_count, job.in_count + job.out_count, job.production_direction
+                        )
+                        job.forward_count = summary["forward_count"]
+                        job.reverse_count = summary["reverse_count"]
+                        job.total_crossings = summary["total_crossings"]
+                        job.net_count = summary["net_count"]
+                        job.unique_products = summary["unique_products"]
+                        job.production_count = summary["production_count"]
+                        job.total_count = summary["total_crossings"]
                         job.categories_count = len(counts)
                     except Exception:
                         job.total_count = len(stage.counted)
@@ -748,9 +1062,11 @@ class VideoDeliveryProcessor:
                         self._save_jobs()
 
             # Finalize delivery
-            finish_now = clock_start + frame_idx / max(1.0, video_fps)
+            finish_now = clock.next_timestamp(None, frame_idx + 1)
             stage.finish(finish_now)
             store.end_delivery(delivery_id)
+            job.frames_decoded = frame_idx
+            job.frames_processed = frame_idx
 
             # Link full count pictures (which have the virtual counting line drawn) to items in store
             if stage.count_pictures:
@@ -773,7 +1089,18 @@ class VideoDeliveryProcessor:
 
             # Final count tally
             counts = store.counts(delivery_id)
-            job.total_count = sum(c.net for c in counts)
+            job.in_count = sum(c.received for c in counts)
+            job.out_count = sum(c.returned for c in counts)
+            summary = compute_counting_summary(
+                job.in_count, job.out_count, job.in_count + job.out_count, job.production_direction
+            )
+            job.forward_count = summary["forward_count"]
+            job.reverse_count = summary["reverse_count"]
+            job.total_crossings = summary["total_crossings"]
+            job.net_count = summary["net_count"]
+            job.unique_products = summary["unique_products"]
+            job.production_count = summary["production_count"]
+            job.total_count = summary["total_crossings"]
             job.categories_count = len(counts)
 
         finally:
@@ -860,39 +1187,32 @@ class VideoDeliveryProcessor:
         from .item_groups import Group, GroupStore
         from .item_fingerprint import LookModel, Fingerprint
 
-        # Parse counting line or ROI Box
-        is_roi = False
-        min_nx, max_nx = 0.15, 0.85
-        min_ny, max_ny = 0.12, 0.88
-        exit_ny = 0.55
-        try:
-            parts = [float(x.strip()) for x in job.line.split(",")]
-            p1 = (parts[0], parts[1])
-            p2 = (parts[2], parts[3])
-            if (abs(p1[0] - p2[0]) >= 0.05) and (abs(p1[1] - p2[1]) >= 0.05):
-                is_roi = True
-                min_nx, max_nx = min(p1[0], p2[0]), max(p1[0], p2[0])
-                min_ny, max_ny = min(p1[1], p2[1]), max(p1[1], p2[1])
-                exit_ny = min_ny + (max_ny - min_ny) * (0.35 if job.flip else 0.55)
-                test_line = TestCountingLine(p1=(min_nx, exit_ny), p2=(max_nx, exit_ny), band=0.08, flip=job.flip)
-            else:
-                test_line = TestCountingLine(p1=p1, p2=p2, band=0.08, flip=job.flip)
-        except Exception:
-            p1, p2 = (0.15, 0.55), (0.85, 0.55)
-            test_line = TestCountingLine(p1=p1, p2=p2, band=0.08, flip=job.flip)
+        # Parse independent ROI and counting line
+        roi_tuple, (p1, p2), used_legacy_2d = resolve_roi_and_line(
+            job.line,
+            roi_raw=job.roi,
+            roi_enabled=job.roi_enabled,
+            flip=job.flip,
+            legacy_roi_mode=False,
+        )
+        is_roi = roi_tuple is not None
+        min_nx, min_ny, max_nx, max_ny = roi_tuple if roi_tuple else (0.0, 0.0, 1.0, 1.0)
+        exit_ny = p1[1]
+        test_line = TestCountingLine(p1=p1, p2=p2, band=0.08, flip=job.flip)
 
         detector = ObjectDetector(
             models_dir=MODELS_DIR,
-            conf_floor=0.08,
+            conf_floor=float(job.confidence_threshold) if job.confidence_threshold is not None else 0.08,
             input_size=640,
         )
+        job.loaded_model = getattr(detector, "model_filename", "")
 
         tracker = MultiObjectTracker(
             high_threshold=0.14,
             low_threshold=0.08,
             iou_gate=0.15,
             min_hits=3,
-            max_age_seconds=0.6,
+            max_age_seconds=0.8,
             class_aware=True,
         )
 
@@ -917,11 +1237,13 @@ class VideoDeliveryProcessor:
 
         frame_idx = 0
         t0 = time.time()
-        clock_start = time.time()
+        clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True)
         last_progress_update = 0.0
         last_live_update = 0.0
         last_save = 0.0
         crossed_tids = set()
+        confirmed_tids = set()
+        masking_on = True if job.class_masking_enabled is None else bool(job.class_masking_enabled)
 
         try:
             while True:
@@ -930,21 +1252,51 @@ class VideoDeliveryProcessor:
                 if not ok or frame is None:
                     break
 
-                now = clock_start + frame_idx / max(1.0, video_fps)
                 frame_idx += 1
+                job.frames_decoded = frame_idx
+                job.frames_processed = frame_idx
+                video_ts = clock.next_timestamp(cap.get(cv2.CAP_PROP_POS_MSEC), frame_idx)
                 fh, fw = frame.shape[:2]
 
-                # Neural detection & multi-instance tracking with duplicate suppression
-                raw_dets = detector.detect(frame)
-                clean_dets = self._suppress_conveyor_duplicates(raw_dets, rh=fh, rw=fw)
-                filtered_dets = [
-                    d for d in clean_dets if d.label in (
-                        "box / package", "sack / bag", "sack", "bag",
-                        "package", "carton", "cardboard box"
-                    )
-                ]
-                tracks = tracker.update(filtered_dets, now)
-                crossings = counter.update(tracks, frame, now)
+                # Neural detection (respect independent ROI crop when configured)
+                if is_roi:
+                    rx1_px, rx2_px = int(fw * min_nx), int(fw * max_nx)
+                    ry1_px, ry2_px = int(fh * min_ny), int(fh * max_ny)
+                    rw_px, rh_px = max(10, rx2_px - rx1_px), max(10, ry2_px - ry1_px)
+                    roi_tuple_px = (rx1_px, ry1_px, rw_px, rh_px)
+                    raw_dets = detector.detect(frame, roi=roi_tuple_px)
+                    clean_dets = self._suppress_conveyor_duplicates(raw_dets, rh=rh_px, rw=rw_px)
+                else:
+                    raw_dets = detector.detect(frame)
+                    clean_dets = self._suppress_conveyor_duplicates(raw_dets, rh=fh, rw=fw)
+
+                if masking_on:
+                    filtered_dets = [
+                        d for d in clean_dets if d.label in (
+                            "box / package", "sack / bag", "sack", "bag",
+                            "package", "carton", "cardboard box"
+                        )
+                    ]
+                else:
+                    filtered_dets = [d for d in clean_dets if d.label != "person"]
+
+                raw_n = len(raw_dets)
+                acc_n = len(filtered_dets)
+                job.last_raw_detections = raw_n
+                job.last_accepted_detections = acc_n
+                job.raw_detections += raw_n
+                job.passed_confidence += raw_n
+                job.passed_class += acc_n
+                job.passed_roi += acc_n
+                job.accepted_detections += acc_n
+                job.rejected_detections += max(0, raw_n - acc_n)
+
+                tracks = tracker.update(filtered_dets, video_ts)
+                for tr in tracks:
+                    if getattr(tr, "hits", 0) >= 3:
+                        confirmed_tids.add(tr.track_id)
+                job.confirmed_tracks = len(confirmed_tids)
+                crossings = counter.update(tracks, frame, video_ts)
 
                 # Process crossings
                 if crossings:
@@ -971,7 +1323,7 @@ class VideoDeliveryProcessor:
                         crop = None
                         if (bx2 - bx1) >= 20 and (by2 - by1) >= 20:
                             crop = frame[by1:by2, bx1:bx2]
-                            crop_fname = f"crop_{tid}_{direction}_{int(now*1000)}.jpg"
+                            crop_fname = f"crop_{tid}_{direction}_{int(video_ts*1000)}.jpg"
                             crop_out = picture_dir / crop_fname
                             cv2.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
                             crop_rel_path = f"data/belt_items/{job.ref}/{crop_fname}"
@@ -979,6 +1331,8 @@ class VideoDeliveryProcessor:
                         # Save full annotated evidence photo with virtual counting line clearly drawn!
                         annotated_snap = snap_frame.copy() if snap_frame is not None else frame.copy()
                         from .draw import draw_counting_line
+                        if is_roi:
+                            cv2.rectangle(annotated_snap, (int(fw * min_nx), int(fh * min_ny)), (int(fw * max_nx), int(fh * max_ny)), (0, 255, 0), 2)
                         draw_counting_line(annotated_snap, test_line, show_band=True)
 
                         # Draw bounding box and label badge around item
@@ -987,7 +1341,7 @@ class VideoDeliveryProcessor:
                         lbl_txt = f"#{tid} {getattr(track_obj, 'label', 'item').upper()} | {direction.upper()}"
                         cv2.putText(annotated_snap, lbl_txt, (bx1, max(by1 - 8, 15)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, box_color, 2, cv2.LINE_AA)
 
-                        snap_fname = f"snap_{tid}_{direction}_{int(now*1000)}.jpg"
+                        snap_fname = f"snap_{tid}_{direction}_{int(video_ts*1000)}.jpg"
                         snap_out = picture_dir / snap_fname
                         cv2.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
                         snap_rel_path = f"data/belt_items/{job.ref}/{snap_fname}"
@@ -1000,14 +1354,23 @@ class VideoDeliveryProcessor:
                                 fp = fingerprint(crop, float((bx2 - bx1) * (by2 - by1)), look_model)
                             except Exception:
                                 fp = None
-                        video_sec = round(frame_idx / max(1.0, video_fps), 2) if "video_fps" in locals() and video_fps else round(now - clock_start, 2)
+                        video_sec = round(video_ts, 2)
                         self._insert_test_item(store, delivery_id, tid, direction, snap_rel_path, fp, getattr(track_obj, "label", "item"), video_time=video_sec)
 
                         if direction == "in":
                             job.in_count += 1
                         else:
                             job.out_count += 1
-                        job.total_count += 1
+                        summary = compute_counting_summary(
+                            job.in_count, job.out_count, len(crossed_tids), job.production_direction
+                        )
+                        job.forward_count = summary["forward_count"]
+                        job.reverse_count = summary["reverse_count"]
+                        job.total_crossings = summary["total_crossings"]
+                        job.net_count = summary["net_count"]
+                        job.unique_products = summary["unique_products"]
+                        job.production_count = summary["production_count"]
+                        job.total_count = summary["total_crossings"]
 
                 # Live annotated monitor frame (simultaneous video & detection)
                 cur_t = time.time()
@@ -1018,12 +1381,9 @@ class VideoDeliveryProcessor:
                     if is_roi:
                         rx1, rx2 = int(fw * min_nx), int(fw * max_nx)
                         ry1, ry2 = int(fh * min_ny), int(fh * max_ny)
-                        exit_y_global = int(fh * exit_ny)
                         cv2.rectangle(annotated_live, (rx1, ry1), (rx2, ry2), (0, 255, 0), 2)
-                        cv2.line(annotated_live, (rx1, exit_y_global), (rx2, exit_y_global), (0, 140, 255), 2)
-                    else:
-                        from .draw import draw_counting_line
-                        draw_counting_line(annotated_live, test_line, show_band=True)
+                    from .draw import draw_counting_line
+                    draw_counting_line(annotated_live, test_line, show_band=True)
 
                     # Highlight active detections
                     for t in tracks:
@@ -1086,7 +1446,16 @@ class VideoDeliveryProcessor:
             # End delivery in store
             store.end_delivery(delivery_id)
             counts = store.counts(delivery_id)
-            job.total_count = sum(c.net for c in counts)
+            summary = compute_counting_summary(
+                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+            )
+            job.forward_count = summary["forward_count"]
+            job.reverse_count = summary["reverse_count"]
+            job.total_crossings = summary["total_crossings"]
+            job.net_count = summary["net_count"]
+            job.unique_products = summary["unique_products"]
+            job.production_count = summary["production_count"]
+            job.total_count = summary["total_crossings"]
             job.categories_count = len(counts)
 
         finally:
@@ -1108,31 +1477,20 @@ class VideoDeliveryProcessor:
         from .tracker import MultiObjectTracker
         from .crossing import CountingLine
 
-        # 1. Parse ROI / counting line configuration
-        try:
-            parts = [float(x.strip()) for x in job.line.split(",")]
-            p1 = (parts[0], parts[1])
-            p2 = (parts[2], parts[3])
-        except Exception:
-            p1, p2 = (0.15, 0.12), (0.85, 0.88)
+        # 1. Primary neural detector & tracker
+        detector = ObjectDetector(
+            models_dir=MODELS_DIR,
+            conf_floor=float(job.confidence_threshold) if job.confidence_threshold is not None else 0.08,
+            input_size=640,
+        )
+        job.loaded_model = getattr(detector, "model_filename", "")
 
-        # Look model
-        look_model = None
-        try:
-            look_model = LookModel(MODELS_DIR)
-        except Exception:
-            pass
-
-        # Primary neural detector
-        detector = ObjectDetector(models_dir=MODELS_DIR, conf_floor=0.08, input_size=640)
-
-        # Multi-object tracker with class-aware motion gating and anti-teleport penalties
         tracker = MultiObjectTracker(
             high_threshold=0.14,
             low_threshold=0.08,
             iou_gate=0.15,
             min_hits=3,
-            max_age_seconds=0.6,
+            max_age_seconds=0.8,
             class_aware=True,
         )
 
@@ -1151,46 +1509,34 @@ class VideoDeliveryProcessor:
         fh, fw = first_frame.shape[:2]
         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
-        # Calibrate pixel ROI bounds from normalized coordinates
-        min_nx = min(p1[0], p2[0])
-        max_nx = max(p1[0], p2[0])
-        min_ny = min(p1[1], p2[1])
-        max_ny = max(p1[1], p2[1])
-
-        # If a valid 2D ROI box was provided (width >= 0.05 and height >= 0.05)
-        if (max_nx - min_nx >= 0.05) and (max_ny - min_ny >= 0.05):
-            roi_nx1, roi_nx2 = min_nx, max_nx
-            roi_ny1, roi_ny2 = min_ny, max_ny
+        roi_tuple, (p1, p2), _ = resolve_roi_and_line(
+            job.line,
+            roi_raw=job.roi,
+            roi_enabled=True if (job.roi or job.roi_enabled) else None,
+            flip=job.flip,
+            legacy_roi_mode=True,
+        )
+        if roi_tuple is not None:
+            roi_nx1, roi_ny1, roi_nx2, roi_ny2 = roi_tuple
         else:
-            if fh > fw:
-                # Portrait video: conveyor belt runs vertically down the center
-                roi_nx1, roi_nx2 = 0.15, 0.85
-                roi_ny1, roi_ny2 = 0.12, 0.88
-            else:
-                roi_nx1, roi_nx2 = 0.15, 0.85
-                roi_ny1, roi_ny2 = 0.15, 0.85
+            roi_nx1, roi_nx2 = 0.15, 0.85
+            roi_ny1, roi_ny2 = (0.12, 0.88) if fh > fw else (0.15, 0.85)
 
         rx1, rx2 = int(fw * roi_nx1), int(fw * roi_nx2)
         ry1, ry2 = int(fh * roi_ny1), int(fh * roi_ny2)
         rw, rh = max(10, rx2 - rx1), max(10, ry2 - ry1)
+        exit_y_global = int(round(((p1[1] + p2[1]) * 0.5) * fh))
 
-        # Virtual Counting Line across the conveyor belt inside the ROI
-        exit_y_local = int(rh * (0.35 if job.flip else 0.55))
-        exit_y_global = ry1 + exit_y_local
-        counting_line = CountingLine(
-            p1=(rx1 / fw, exit_y_global / fh),
-            p2=(rx2 / fw, exit_y_global / fh),
-            band=0.06,
-            flip=job.flip,
-        )
+        counting_line = CountingLine(p1=p1, p2=p2, band=0.06, flip=job.flip)
 
         crossed_tids: set[int] = set()
+        confirmed_tids: set[int] = set()
         track_prev_dist: dict[int, float] = {}
-        last_crossing_time: float = -999.0
+        masking_on = True if job.class_masking_enabled is None else bool(job.class_masking_enabled)
 
         frame_idx = 0
         t0 = time.time()
-        clock_start = time.time()
+        clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True)
         last_progress_update = 0.0
         last_live_update = 0.0
         last_save = 0.0
@@ -1202,47 +1548,56 @@ class VideoDeliveryProcessor:
                 if not ok or frame is None:
                     break
 
-                now = clock_start + frame_idx / max(1.0, video_fps)
                 frame_idx += 1
+                job.frames_decoded = frame_idx
+                job.frames_processed = frame_idx
+                now = clock.next_timestamp(cap.get(cv2.CAP_PROP_POS_MSEC), frame_idx)
 
-                # -------------------------------------------------------------
-                # STAGE 1: Object Detection (Two-Stage Vision on Conveyor Crop)
-                # -------------------------------------------------------------
-                # Focus AI on conveyor belt region of interest (no caching, every frame)
+                # STAGE 1: Object Detection inside independent ROI crop
                 roi_crop = frame[ry1:ry2, rx1:rx2]
                 frame_dets: list[Detection] = []
+                raw_n = 0
 
                 if roi_crop is not None and roi_crop.size > 0:
                     crop_dets = detector.detect(roi_crop)
+                    raw_n = len(crop_dets)
                     clean_crop = self._suppress_conveyor_duplicates(crop_dets, rh=rh, rw=rw)
                     for d in clean_crop:
-                        # Exclude bottle, handbag, backpack, person, chair
-                        if d.label not in (
+                        if masking_on and d.label not in (
                             "box / package", "sack / bag", "sack", "bag",
                             "package", "carton", "cardboard box"
                         ):
                             continue
+                        if d.label == "person":
+                            continue
                         lx, ly, lw, lh = d.box
-                        # Map coordinates from ROI crop back to full frame
-                        gx = rx1 + lx
-                        gy = ry1 + ly
                         frame_dets.append(
                             Detection(
-                                box=(gx, gy, lw, lh),
+                                box=(rx1 + lx, ry1 + ly, lw, lh),
                                 score=d.score,
                                 class_id=d.class_id,
                                 label=d.label,
                             )
                         )
 
-                # -------------------------------------------------------------
-                # STAGE 2: Multi-Object Tracking (Persistent ID & Trajectory)
-                # -------------------------------------------------------------
-                tracks = tracker.update(frame_dets, now)
+                acc_n = len(frame_dets)
+                job.last_raw_detections = raw_n
+                job.last_accepted_detections = acc_n
+                job.raw_detections += raw_n
+                job.passed_confidence += raw_n
+                job.passed_class += acc_n
+                job.passed_roi += acc_n
+                job.accepted_detections += acc_n
+                job.rejected_detections += max(0, raw_n - acc_n)
 
-                # -------------------------------------------------------------
-                # STAGE 3: Directional Crossing Counter (Signed-Distance Debounce)
-                # -------------------------------------------------------------
+                # STAGE 2: Multi-Object Tracking
+                tracks = tracker.update(frame_dets, now)
+                for tr in tracks:
+                    if getattr(tr, "hits", 0) >= 3:
+                        confirmed_tids.add(tr.track_id)
+                job.confirmed_tracks = len(confirmed_tids)
+
+                # STAGE 3: Per-track directional crossing (without global 0.8s multi-track suppression)
                 retire_tids: set[int] = set()
                 for t in tracks:
                     cx, cy = t.centroid
@@ -1251,76 +1606,75 @@ class VideoDeliveryProcessor:
                     track_prev_dist[t.track_id] = curr_dist
 
                     if prev_dist is not None and t.track_id not in crossed_tids:
-                        # Crossing condition: signed distance sign flip across line
-                        crossed = False
-                        if not job.flip:
-                            if prev_dist < 0 and curr_dist >= 0:
-                                crossed = True
-                        else:
-                            if prev_dist > 0 and curr_dist <= 0:
-                                crossed = True
-
+                        crossed = (prev_dist < 0 and curr_dist >= 0) if not job.flip else (prev_dist > 0 and curr_dist <= 0)
                         if crossed and t.hits >= 3:
-                            # Debounce duplicate crossing events on same or close tracks within 0.8 seconds
-                            if (now - last_crossing_time) > 0.8:
-                                last_crossing_time = now
-                                crossed_tids.add(t.track_id)
-                                job.in_count += 1
-                                job.total_count += 1
+                            crossed_tids.add(t.track_id)
+                            job.in_count += 1
+                            summary = compute_counting_summary(
+                                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+                            )
+                            job.forward_count = summary["forward_count"]
+                            job.reverse_count = summary["reverse_count"]
+                            job.total_crossings = summary["total_crossings"]
+                            job.net_count = summary["net_count"]
+                            job.unique_products = summary["unique_products"]
+                            job.production_count = summary["production_count"]
+                            job.total_count = summary["total_crossings"]
 
-                                # Capture annotated evidence photo
-                                annotated_snap = frame.copy()
-                                # 1. Conveyor ROI boundary (solid green rectangle)
-                                cv2.rectangle(annotated_snap, (rx1, ry1), (rx2, ry2), (34, 197, 94), 2)
-                                # 2. Virtual Counting Line
-                                cv2.line(annotated_snap, (rx1, exit_y_global), (rx2, exit_y_global), (0, 140, 255), 2)
-                                if getattr(job, "show_directions", False):
-                                    mid_x = (rx1 + rx2) // 2
-                                    arrow_dir = -1 if job.flip else 1
-                                    tip_y = exit_y_global + arrow_dir * 46
-                                    cv2.arrowedLine(annotated_snap, (mid_x, exit_y_global), (mid_x, tip_y), (0, 140, 255), 3, tipLength=0.35)
-                                    cv2.putText(annotated_snap, "IN", (mid_x + 12, exit_y_global + arrow_dir * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 140, 255), 2, cv2.LINE_AA)
-                                # 3. Royal blue box & rich diagnostic label around tracked item
-                                bx1, by1, bx2, by2 = t.box.astype(int)
-                                bx1, by1 = max(0, bx1), max(0, by1)
-                                bx2, by2 = min(fw, bx2), min(fh, by2)
-                                cv2.rectangle(annotated_snap, (bx1, by1), (bx2, by2), (220, 30, 15), 2)
-                                lbl = f"#{t.track_id} {t.label.split(' / ')[0]} {t.score:.2f}"
-                                cv2.rectangle(annotated_snap, (bx1, max(0, by1 - 22)), (bx1 + 130, max(22, by1)), (15, 23, 42), -1)
-                                cv2.putText(annotated_snap, lbl, (bx1 + 4, max(16, by1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (56, 189, 248), 1, cv2.LINE_AA)
-                                # 4. Purple COUNT Banner
-                                banner_w, banner_h = 240, 50
-                                banner_x, banner_y = 20, fh - banner_h - 25
-                                cv2.rectangle(annotated_snap, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), (89, 25, 97), -1)
-                                cv2.putText(annotated_snap, f"COUNT = {job.total_count}", (banner_x + 20, banner_y + 35), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
+                            annotated_snap = frame.copy()
+                            cv2.rectangle(annotated_snap, (rx1, ry1), (rx2, ry2), (34, 197, 94), 2)
+                            cv2.line(
+                                annotated_snap,
+                                (int(p1[0] * fw), int(p1[1] * fh)),
+                                (int(p2[0] * fw), int(p2[1] * fh)),
+                                (0, 140, 255),
+                                2,
+                            )
+                            if getattr(job, "show_directions", False):
+                                mid_x = int(((p1[0] + p2[0]) * 0.5) * fw)
+                                mid_y = int(((p1[1] + p2[1]) * 0.5) * fh)
+                                arrow_dir = -1 if job.flip else 1
+                                tip_y = mid_y + arrow_dir * 46
+                                cv2.arrowedLine(annotated_snap, (mid_x, mid_y), (mid_x, tip_y), (0, 140, 255), 3, tipLength=0.35)
+                                cv2.putText(annotated_snap, "IN", (mid_x + 12, mid_y + arrow_dir * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 140, 255), 2, cv2.LINE_AA)
+                            bx1, by1, bx2, by2 = t.box.astype(int)
+                            bx1, by1 = max(0, bx1), max(0, by1)
+                            bx2, by2 = min(fw, bx2), min(fh, by2)
+                            cv2.rectangle(annotated_snap, (bx1, by1), (bx2, by2), (220, 30, 15), 2)
+                            lbl = f"#{t.track_id} {t.label.split(' / ')[0]} {t.score:.2f}"
+                            cv2.rectangle(annotated_snap, (bx1, max(0, by1 - 22)), (bx1 + 130, max(22, by1)), (15, 23, 42), -1)
+                            cv2.putText(annotated_snap, lbl, (bx1 + 4, max(16, by1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (56, 189, 248), 1, cv2.LINE_AA)
+                            banner_w, banner_h = 240, 50
+                            banner_x, banner_y = 20, fh - banner_h - 25
+                            cv2.rectangle(annotated_snap, (banner_x, banner_y), (banner_x + banner_w, banner_y + banner_h), (89, 25, 97), -1)
+                            cv2.putText(annotated_snap, f"COUNT = {job.total_count}", (banner_x + 20, banner_y + 35), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2, cv2.LINE_AA)
 
-                                snap_fname = f"snap_{t.track_id}_in_{int(now*1000)}.jpg"
-                                snap_out = picture_dir / snap_fname
-                                cv2.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                                snap_rel_path = f"data/belt_items/{job.ref}/{snap_fname}"
+                            snap_fname = f"snap_{t.track_id}_in_{int(now*1000)}.jpg"
+                            snap_out = picture_dir / snap_fname
+                            cv2.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            snap_rel_path = f"data/belt_items/{job.ref}/{snap_fname}"
 
-                                # Clean item crop
-                                crop = frame[by1:by2, bx1:bx2]
-                                if crop is not None and crop.size > 0:
-                                    crop_fname = f"crop_{t.track_id}_in_{int(now*1000)}.jpg"
-                                    crop_out = picture_dir / crop_fname
-                                    cv2.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            crop = frame[by1:by2, bx1:bx2]
+                            if crop is not None and crop.size > 0:
+                                crop_fname = f"crop_{t.track_id}_in_{int(now*1000)}.jpg"
+                                crop_out = picture_dir / crop_fname
+                                cv2.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
-                                fp = None
-                                if look_model and crop is not None and crop.size > 0:
-                                    try:
-                                        from .item_fingerprint import fingerprint
-                                        fp = fingerprint(crop, float((bx2 - bx1) * (by2 - by1)), look_model)
-                                    except Exception:
-                                        fp = None
+                            fp = None
+                            if look_model and crop is not None and crop.size > 0:
+                                try:
+                                    from .item_fingerprint import fingerprint
+                                    fp = fingerprint(crop, float((bx2 - bx1) * (by2 - by1)), look_model)
+                                except Exception:
+                                    fp = None
 
-                                video_sec = round(frame_idx / max(1.0, video_fps), 2) if "video_fps" in locals() and video_fps else round(now - clock_start, 2)
-                                self._insert_test_item(
-                                    store, delivery_id, t.track_id, "in",
-                                    snap_rel_path, fp, getattr(t, "label", "Conveyor Sack / Item"),
-                                    camera_id="video-roi",
-                                    video_time=video_sec
-                                )
+                            video_sec = round(now, 2)
+                            self._insert_test_item(
+                                store, delivery_id, t.track_id, "in",
+                                snap_rel_path, fp, getattr(t, "label", "Conveyor Sack / Item"),
+                                camera_id="video-roi",
+                                video_time=video_sec
+                            )
 
                     # If a track has already crossed and moved well past the line (> 50px), retire it so it cannot steal next sacks
                     if t.track_id in crossed_tids and curr_dist > 50:
@@ -1346,13 +1700,20 @@ class VideoDeliveryProcessor:
                     # 1. Green Conveyor ROI Box
                     cv2.rectangle(annotated_live, (rx1, ry1), (rx2, ry2), (34, 197, 94), 2)
                     # 2. Virtual Counting Line
-                    cv2.line(annotated_live, (rx1, exit_y_global), (rx2, exit_y_global), (0, 140, 255), 2)
+                    cv2.line(
+                        annotated_live,
+                        (int(p1[0] * fw), int(p1[1] * fh)),
+                        (int(p2[0] * fw), int(p2[1] * fh)),
+                        (0, 140, 255),
+                        2,
+                    )
                     if getattr(job, "show_directions", False):
-                        mid_x = (rx1 + rx2) // 2
+                        mid_x = int(((p1[0] + p2[0]) * 0.5) * fw)
+                        mid_y = int(((p1[1] + p2[1]) * 0.5) * fh)
                         arrow_dir = -1 if job.flip else 1
-                        tip_y = exit_y_global + arrow_dir * 46
-                        cv2.arrowedLine(annotated_live, (mid_x, exit_y_global), (mid_x, tip_y), (0, 140, 255), 3, tipLength=0.35)
-                        cv2.putText(annotated_live, "IN", (mid_x + 12, exit_y_global + arrow_dir * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 140, 255), 2, cv2.LINE_AA)
+                        tip_y = mid_y + arrow_dir * 46
+                        cv2.arrowedLine(annotated_live, (mid_x, mid_y), (mid_x, tip_y), (0, 140, 255), 3, tipLength=0.35)
+                        cv2.putText(annotated_live, "IN", (mid_x + 12, mid_y + arrow_dir * 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 140, 255), 2, cv2.LINE_AA)
 
                     # 3. Royal blue boxes with rich diagnostics (#<id> <class> <conf>)
                     for t in tracks:
@@ -1414,7 +1775,16 @@ class VideoDeliveryProcessor:
 
             store.end_delivery(delivery_id)
             counts = store.counts(delivery_id)
-            job.total_count = sum(c.net for c in counts)
+            summary = compute_counting_summary(
+                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+            )
+            job.forward_count = summary["forward_count"]
+            job.reverse_count = summary["reverse_count"]
+            job.total_crossings = summary["total_crossings"]
+            job.net_count = summary["net_count"]
+            job.unique_products = summary["unique_products"]
+            job.production_count = summary["production_count"]
+            job.total_count = summary["total_crossings"]
             job.categories_count = len(counts)
 
         finally:
