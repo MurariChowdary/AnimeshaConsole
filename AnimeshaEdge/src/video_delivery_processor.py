@@ -1212,8 +1212,8 @@ class VideoDeliveryProcessor:
             low_threshold=0.08,
             iou_gate=0.15,
             min_hits=3,
-            max_age_seconds=0.8,
-            class_aware=True,
+            max_age_seconds=0.6,
+            class_aware=False,
         )
 
         counter = MovableCrossingCounter(
@@ -1447,7 +1447,7 @@ class VideoDeliveryProcessor:
             store.end_delivery(delivery_id)
             counts = store.counts(delivery_id)
             summary = compute_counting_summary(
-                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+                job.in_count, job.out_count, job.in_count + job.out_count, job.production_direction
             )
             job.forward_count = summary["forward_count"]
             job.reverse_count = summary["reverse_count"]
@@ -1477,7 +1477,13 @@ class VideoDeliveryProcessor:
         from .tracker import MultiObjectTracker
         from .crossing import CountingLine
 
-        # 1. Primary neural detector & tracker
+        # 1. Primary neural detector, look model & tracker
+        look_model = None
+        try:
+            look_model = LookModel(MODELS_DIR)
+        except Exception:
+            pass
+
         detector = ObjectDetector(
             models_dir=MODELS_DIR,
             conf_floor=float(job.confidence_threshold) if job.confidence_threshold is not None else 0.08,
@@ -1490,8 +1496,8 @@ class VideoDeliveryProcessor:
             low_threshold=0.08,
             iou_gate=0.15,
             min_hits=3,
-            max_age_seconds=0.8,
-            class_aware=True,
+            max_age_seconds=0.6,
+            class_aware=False,
         )
 
         # Store setup
@@ -1532,6 +1538,7 @@ class VideoDeliveryProcessor:
         crossed_tids: set[int] = set()
         confirmed_tids: set[int] = set()
         track_prev_dist: dict[int, float] = {}
+        recent_crossings: list[tuple[float, np.ndarray]] = []
         masking_on = True if job.class_masking_enabled is None else bool(job.class_masking_enabled)
 
         frame_idx = 0
@@ -1597,21 +1604,42 @@ class VideoDeliveryProcessor:
                         confirmed_tids.add(tr.track_id)
                 job.confirmed_tracks = len(confirmed_tids)
 
-                # STAGE 3: Per-track directional crossing (without global 0.8s multi-track suppression)
+                # STAGE 3: Per-track directional crossing with spatial-overlap duplicate guard
                 retire_tids: set[int] = set()
+                retire_margin_px = max(80.0, float(fh) * 0.14)
+                recent_crossings = [(ts_c, bx_c) for (ts_c, bx_c) in recent_crossings if (now - ts_c) <= 1.0]
                 for t in tracks:
-                    cx, cy = t.centroid
-                    curr_dist = counting_line.signed_distance(np.array([cx, cy]), (fh, fw))
+                    scx, scy = t.smooth_centroid
+                    curr_dist = counting_line.signed_distance(np.array([scx, scy]), (fh, fw))
                     prev_dist = track_prev_dist.get(t.track_id)
                     track_prev_dist[t.track_id] = curr_dist
 
                     if prev_dist is not None and t.track_id not in crossed_tids:
                         crossed = (prev_dist < 0 and curr_dist >= 0) if not job.flip else (prev_dist > 0 and curr_dist <= 0)
                         if crossed and t.hits >= 3:
+                            t_box = t.box.astype(float)
+                            is_spatial_dup = False
+                            for _, prev_box in recent_crossings:
+                                ix1 = max(t_box[0], prev_box[0])
+                                iy1 = max(t_box[1], prev_box[1])
+                                ix2 = min(t_box[2], prev_box[2])
+                                iy2 = min(t_box[3], prev_box[3])
+                                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                                union = max(1.0, (t_box[2] - t_box[0]) * (t_box[3] - t_box[1]) + (prev_box[2] - prev_box[0]) * (prev_box[3] - prev_box[1]) - inter)
+                                pcx = (prev_box[0] + prev_box[2]) * 0.5
+                                pcy = (prev_box[1] + prev_box[3]) * 0.5
+                                cdist = math.hypot(scx - pcx, scy - pcy)
+                                ref_dim = max(36.0, min(abs(t_box[2] - t_box[0]), abs(t_box[3] - t_box[1])) * 0.45)
+                                if (inter / union) >= 0.25 or cdist < ref_dim:
+                                    is_spatial_dup = True
+                                    break
                             crossed_tids.add(t.track_id)
+                            if is_spatial_dup:
+                                continue
+                            recent_crossings.append((now, t_box))
                             job.in_count += 1
                             summary = compute_counting_summary(
-                                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+                                job.in_count, job.out_count, job.in_count + job.out_count, job.production_direction
                             )
                             job.forward_count = summary["forward_count"]
                             job.reverse_count = summary["reverse_count"]
@@ -1676,8 +1704,8 @@ class VideoDeliveryProcessor:
                                 video_time=video_sec
                             )
 
-                    # If a track has already crossed and moved well past the line (> 50px), retire it so it cannot steal next sacks
-                    if t.track_id in crossed_tids and curr_dist > 50:
+                    # If a track has already crossed and moved well past the line, retire it so it cannot steal next sacks
+                    if t.track_id in crossed_tids and curr_dist > retire_margin_px:
                         retire_tids.add(t.track_id)
 
                 if retire_tids:
@@ -1776,7 +1804,7 @@ class VideoDeliveryProcessor:
             store.end_delivery(delivery_id)
             counts = store.counts(delivery_id)
             summary = compute_counting_summary(
-                job.in_count, job.out_count, len(crossed_tids), job.production_direction
+                job.in_count, job.out_count, job.in_count + job.out_count, job.production_direction
             )
             job.forward_count = summary["forward_count"]
             job.reverse_count = summary["reverse_count"]
