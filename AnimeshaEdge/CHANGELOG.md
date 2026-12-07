@@ -2,6 +2,14 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 5A: Upgraded Motion-Assisted Conveyor Detection (Mode B)
+
+### Added & Updated
+- **`ConveyorMotionDetector` ([ai/motion_detector.py](src/ai/motion_detector.py)):** Built resolution-adaptive (`<=420px` max side) shadow-suppressed MOG2 + illumination-tolerant Lab chroma/luminance delta + Farneback optical-flow belt-zone detector (`ObjectDetectorProvider`). Supports both bright printed rice/pouch bags and matte dark/brown jute sacks (`Smart_Factory_AI`: `10` crossings vs `0` in `BrightItemDetector`; `videoplayback_(1)`: `7` crossings at `33.4 ms/frame` vs `0`; `EMPTY_BELT_STATIC`: `0` false counts).
+- **Safeguards & Unified Wiring ([camera_ai_config.py](src/camera_ai_config.py), [video_delivery_processor.py](src/video_delivery_processor.py), [unified_worker.py](src/unified_worker.py), [benchmarking/runner.py](src/benchmarking/runner.py), [benchmark_api.py](src/benchmark_api.py)):** Added 5-frame warmup, lighting-jump suppression (`>40` mean abs pixel diff or `>60%` foreground ratio), temporal persistence (`>=2` frames), distance-transform multi-item splitting, optional worker-box occlusion suppression, and `detection_method="motion"` routing across the unified ROI/tracker/counting engine.
+
+---
+
 ## [2026-12-07] — Phase 4: Industrial Sack YOLO-World v2 ONNX Export & Validation
 
 ### Added & Updated

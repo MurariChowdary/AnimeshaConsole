@@ -430,14 +430,21 @@ class VideoDeliveryProcessor:
         has_explicit_ai_override = any(
             v is not None for v in (confidence_threshold, class_masking_enabled, model_id, detection_method)
         )
+        req_method = (detection_method or "").strip().lower()
         if resolved_cfg is None and has_explicit_ai_override:
             try:
                 from .camera_ai_config import BUILTIN_PRESETS
-                resolved_cfg = copy.deepcopy(BUILTIN_PRESETS["conveyor_standard_neural"]["config"])
+                fallback_pid = "conveyor_motion_assisted" if req_method == "motion" else "conveyor_standard_neural"
+                resolved_cfg = copy.deepcopy(BUILTIN_PRESETS[fallback_pid]["config"])
             except Exception:
                 resolved_cfg = None
 
         if resolved_cfg is not None:
+            if req_method in ("ai", "motion", "hybrid"):
+                resolved_cfg.setdefault("detection", {})["detection_method"] = req_method
+                if req_method == "motion" and not preset_id and not model_id:
+                    resolved_cfg.setdefault("model", {})["model_id"] = "conveyor_motion_assisted"
+                    resolved_cfg["model"]["file_name"] = "conveyor_motion_detector"
             if model_id:
                 resolved_cfg.setdefault("model", {})["model_id"] = str(model_id).strip()
                 resolved_cfg["model"].pop("file_name", None)
@@ -565,12 +572,16 @@ class VideoDeliveryProcessor:
             if job.ai_config is not None:
                 mot_mode = (job.ai_config.get("motion", {}).get("mode") or "off").lower()
                 mod_id = (job.ai_config.get("model", {}).get("model_id") or "").lower()
-                if (job.detection_method == "motion" or mot_mode == "bright_belt" or mod_id == "bright_belt_motion") and job.detection_method != "hybrid":
+                if mot_mode == "bright_belt" or mod_id == "bright_belt_motion":
                     job.loaded_model = "bright_belt_motion"
                     self._process_live_build(cap, job, video_fps)
                 else:
                     self._process_unified_ai_config(cap, job, video_fps)
-            elif job.build == "live" or job.detection_method == "motion":
+            elif job.detection_method == "motion":
+                from .camera_ai_config import BUILTIN_PRESETS
+                job.ai_config = copy.deepcopy(BUILTIN_PRESETS["conveyor_motion_assisted"]["config"])
+                self._process_unified_ai_config(cap, job, video_fps)
+            elif job.build == "live":
                 self._process_live_build(cap, job, video_fps)
             elif job.build in ("roi_test", "roi-test", "roi"):
                 self._process_roi_test_build(cap, job, video_fps)
@@ -628,6 +639,7 @@ class VideoDeliveryProcessor:
 
         mreg = ModelRegistry()
         mreg.set_models_dir(str(MODELS_DIR))
+        mreg.ensure_standard_registered()
         mreg.discover_models_dir()
         treg = TrackerRegistry()
         treg.ensure_standard_registered()
@@ -642,12 +654,19 @@ class VideoDeliveryProcessor:
         cnt_cfg = cfg["counting"]
         roi_cfg = cfg["roi"]
 
-        detector = mreg.get_provider(mod_cfg["model_id"], input_size=int(mod_cfg.get("input_size") or 640))
+        eff_method = (job.detection_method or det_cfg.get("detection_method") or "ai").strip().lower()
+        if eff_method == "motion":
+            from .ai.motion_detector import ConveyorMotionDetector
+            detector = ConveyorMotionDetector(work_width=int(mod_cfg.get("input_size") or 420))
+            job.loaded_model = "conveyor_motion_detector"
+            job.model_id = "conveyor_motion_assisted"
+        else:
+            detector = mreg.get_provider(mod_cfg["model_id"], input_size=int(mod_cfg.get("input_size") or 640))
+            job.loaded_model = mod_cfg["file_name"] or mod_cfg["model_id"]
+            job.model_id = mod_cfg["model_id"]
         tracker = treg.get_tracker(trk_cfg["tracker_id"])
         if hasattr(tracker, "reset"):
             tracker.reset()
-        job.loaded_model = mod_cfg["file_name"] or mod_cfg["model_id"]
-        job.model_id = mod_cfg["model_id"]
 
         for attr in ("high_threshold", "low_threshold", "iou_gate", "max_age_seconds"):
             if hasattr(tracker, attr) and attr in trk_cfg:

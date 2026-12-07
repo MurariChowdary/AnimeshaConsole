@@ -38,6 +38,7 @@ class BenchmarkRunner:
                       class_masking_enabled: bool = False,
                       allowed_classes: Optional[list] = None,
                       stationary_suppression_enabled: bool = True,
+                      detection_method: str = "ai",
                       experiment_id: Optional[str] = None,
                       max_frames: Optional[int] = None,
                       progress_callback: Optional[Callable[[int, int, float], None]] = None) -> Dict[str, Any]:
@@ -54,12 +55,17 @@ class BenchmarkRunner:
         vl_data = virtual_line_coords or {"p1": [0.1, 0.5], "p2": [0.9, 0.5], "margin": 0.05}
         roi_data = {"x1": roi.x1, "y1": roi.y1, "x2": roi.x2, "y2": roi.y2} if roi else None
         
+        eff_method = (detection_method or "ai").strip().lower()
+        if str(model_id or "").strip().lower() in ("conveyor_motion_assisted", "bright_belt_motion"):
+            eff_method = "motion"
+
         config_snapshot = {
             "run_id": run_id,
             "video_id": video_id,
             "video_sha256": v_meta["sha256"],
             "model_id": model_id,
             "tracker_id": tracker_id,
+            "detection_method": eff_method,
             "confidence_threshold": confidence_threshold,
             "roi": roi_data,
             "virtual_line": vl_data,
@@ -77,7 +83,11 @@ class BenchmarkRunner:
 
         try:
             # 2. Instantiate pipeline components
-            detector = self.model_reg.get_provider(model_id)
+            if eff_method == "motion":
+                from ai.motion_detector import ConveyorMotionDetector
+                detector = ConveyorMotionDetector()
+            else:
+                detector = self.model_reg.get_provider(model_id)
             tracker = self.tracker_reg.get_tracker(tracker_id)
             tracker.reset()
 

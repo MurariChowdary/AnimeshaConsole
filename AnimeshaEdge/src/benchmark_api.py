@@ -168,8 +168,14 @@ def handle_benchmark_api(path: str, method: str, query_params: Dict[str, str], b
         video_id = data.get("video_id")
         model_id = data.get("model_id", "yolox_s_coco")
         tracker_id = data.get("tracker_id", "hungarian_velocity")
+        detection_method = (data.get("detection_method") or "ai").strip().lower()
         conf = float(data.get("confidence_threshold", 0.25))
         vl = data.get("virtual_line", {"p1": [0.1, 0.5], "p2": [0.9, 0.5], "margin": 0.05})
+        roi_raw = data.get("roi")
+        roi_box = None
+        if isinstance(roi_raw, dict) and all(k in roi_raw for k in ("x1", "y1", "x2", "y2")):
+            from ai.base import BoundingBox
+            roi_box = BoundingBox(float(roi_raw["x1"]), float(roi_raw["y1"]), float(roi_raw["x2"]), float(roi_raw["y2"]))
         containment = bool(data.get("containment_filter_enabled", False))
         class_masking = bool(data.get("class_masking_enabled", False))
         allowed = data.get("allowed_classes")
@@ -187,11 +193,13 @@ def handle_benchmark_api(path: str, method: str, query_params: Dict[str, str], b
                     model_id=model_id,
                     tracker_id=tracker_id,
                     confidence_threshold=conf,
+                    roi=roi_box,
                     virtual_line_coords=vl,
                     containment_filter_enabled=containment,
                     class_masking_enabled=class_masking,
                     allowed_classes=allowed,
                     stationary_suppression_enabled=stationary,
+                    detection_method=detection_method,
                     max_frames=max_f
                 )
             except Exception as e:

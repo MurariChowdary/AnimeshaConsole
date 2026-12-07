@@ -80,6 +80,7 @@ BASE_AI_CONFIG: Dict[str, Any] = {
         "frame_stride": 1,
     },
     "detection": {
+        "detection_method": "ai",  # "ai" | "motion" | "hybrid"
         "confidence_threshold": 0.25,
         "nms_iou_threshold": 0.45,
         "class_masking_enabled": True,
@@ -311,36 +312,44 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
     ),
     "conveyor_motion_assisted": _make_preset(
         preset_id="conveyor_motion_assisted",
-        name="Conveyor Belt — Motion Assisted (Non-Neural Bright Items)",
+        name="Conveyor Belt — Motion Assisted (MOG2 + Lab + Flow)",
         purpose="conveyor_counting",
-        description="Learns moving conveyor belt direction via optical flow and counts bright/contrasting items without class labels. Merges touching sacks into one blob.",
+        description="Resolution-adaptive MOG2, Lab color contrast, and optical-flow belt motion detector catching bright or dark brown jute sacks across empty-belt and lighting safeguards.",
         overrides={
             "model": {
-                "model_id": "bright_belt_motion",
-                "file_name": "bright_motion_heuristic",
-                "engine": "opencv_optical_flow",
-                "input_size": 480,
+                "model_id": "conveyor_motion_assisted",
+                "file_name": "conveyor_motion_detector",
+                "engine": "opencv_motion",
+                "input_size": 420,
                 "frame_stride": 1,
             },
             "detection": {
-                "confidence_threshold": 0.50,
-                "nms_iou_threshold": 0.45,
-                "target_classes": ["moving_bright_item"],
+                "detection_method": "motion",
+                "confidence_threshold": 0.25,
+                "nms_iou_threshold": 0.50,
+                "class_masking_enabled": False,
+                "conveyor_alias_fallback": True,
+                "target_classes": ["sack / bag", "moving_item"],
                 "exclude_people_from_counts": True,
-                "min_object_area_pct": 0.25,
+                "min_object_area_pct": 0.85,
                 "max_object_height_pct": 85.0,
-                "containment_filter_enabled": False,
+                "containment_filter_enabled": True,
+                "containment_iou_threshold": 0.65,
             },
-            "roi": {"enabled": False, "mode": "rectangle", "bounds": [0.10, 0.10, 0.90, 0.90]},
+            "roi": {"enabled": True, "mode": "rectangle", "bounds": [0.10, 0.10, 0.90, 0.90]},
             "tracking": {
-                "tracker_id": "centroid_proximity",
+                "tracker_id": "hungarian_velocity",
                 "class_aware": False,
+                "high_threshold": 0.35,
+                "low_threshold": 0.18,
                 "min_hits": 2,
-                "max_age_seconds": 1.0,
+                "max_age_seconds": 0.9,
+                "iou_gate": 0.12,
                 "stationary_suppression_enabled": True,
+                "min_displacement_norm": 0.03,
             },
             "counting": {"enabled": True, "direction": "both", "min_hits_before_crossing": 2, "min_side_dwell": 1},
-            "motion": {"mode": "bright_belt", "belt_learning_frames": 150},
+            "motion": {"mode": "conveyor_motion", "belt_learning_frames": 120},
         },
     ),
     "general_object_detection": _make_preset(
@@ -470,6 +479,7 @@ def validate_ai_config(
     Never performs silent model replacement or hidden threshold overrides.
     """
     mreg = model_reg or ModelRegistry()
+    mreg.ensure_standard_registered()
     mreg.discover_models_dir()
     treg = tracker_reg or TrackerRegistry()
     treg.ensure_standard_registered()
@@ -484,18 +494,27 @@ def validate_ai_config(
 
     model_cfg = cfg.get("model", {})
     model_id = (model_cfg.get("model_id") or "").strip()
+    det_sec_top = cfg.get("detection", {})
+    det_method = (det_sec_top.get("detection_method") or "ai").strip().lower()
+    if det_method not in ("ai", "motion", "hybrid"):
+        errors.append(f"Unsupported detection_method '{det_method}'. Expected 'ai', 'motion', or 'hybrid'.")
     motion_mode = (cfg.get("motion", {}).get("mode") or "off").strip().lower()
 
-    is_bright_motion = (model_id == "bright_belt_motion")
+    is_motion_only = (
+        det_method == "motion"
+        or model_id in ("bright_belt_motion", "conveyor_motion_assisted")
+        or motion_mode == "bright_belt"
+    )
     model_info: Optional[Dict[str, Any]] = None
 
-    if is_bright_motion:
-        if purpose not in ("conveyor_counting", "custom"):
-            errors.append("Bright Motion optical-flow detector is only valid for Conveyor Product Counting or Custom purposes.")
+    if is_motion_only:
+        det_sec_top["detection_method"] = "motion"
+        if purpose not in ("conveyor_counting", "custom", "general_detection"):
+            errors.append("Motion-assisted conveyor detector is only valid for Conveyor Product Counting, General Detection, or Custom purposes.")
         else:
             warnings.append(
-                "Motion-assisted belt counting tracks bright/contrasting moving blobs without semantic classes. "
-                "Touching or overlapping sacks on the belt may merge into a single count unless a custom neural sack model is trained."
+                "Motion-assisted conveyor detector tracks moving belt items without semantic class labels. "
+                "Best for distinct moving sacks on stationary backgrounds; dense workers inside ROI may also generate motion blobs unless Hybrid mode is used."
             )
     else:
         meta = mreg.get_metadata(model_id)

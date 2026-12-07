@@ -265,11 +265,17 @@ class UnifiedCameraWorker:
         ).hexdigest()[:12]
         self.config_version = f"cfg-{self.config_hash[:8]}"
 
-        # 1. Load model
+        # 1. Load model or motion-assisted detector
         mod_cfg = norm_cfg["model"]
+        det_sec = norm_cfg["detection"]
+        det_method = (det_sec.get("detection_method") or "ai").strip().lower()
         model_id = mod_cfg["model_id"]
         req_size = int(mod_cfg.get("input_size") or 640)
-        self.detector = self.model_reg.get_provider(model_id, input_size=req_size)
+        if det_method == "motion":
+            from .ai.motion_detector import ConveyorMotionDetector
+            self.detector = ConveyorMotionDetector(work_width=min(req_size, 420) if req_size > 0 else 420)
+        else:
+            self.detector = self.model_reg.get_provider(model_id, input_size=req_size)
 
         # 2. Load tracker
         trk_cfg = norm_cfg["tracking"]
