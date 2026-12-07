@@ -40,62 +40,10 @@ _dataset_mgr = VideoDatasetManager(_db)
 _model_reg = ModelRegistry()
 _model_reg.set_models_dir(r"C:\Animesha\models")
 
-# Register Verified Models
+# Register Verified Standard + Industrial + Auto-Discovered Models
 if not _model_reg.list_models():
-    _model_reg.register(
-        ModelMetadata(
-            model_id="yolox_s_coco",
-            display_name="YOLOX-S (COCO 80-Class)",
-            capability=ModelCapability.OBJECT_DETECTION,
-            file_name="object_detection_yolox_2022nov.onnx",
-            input_resolution=[640, 640],
-            default_confidence=0.25
-        ),
-        lambda: YOLOXObjectDetector(input_size=640)
-    )
-    _model_reg.register(
-        ModelMetadata(
-            model_id="yolov8s_world_logistics",
-            display_name="YOLOv8s-World v2 (Logistics 18-Class)",
-            capability=ModelCapability.OBJECT_DETECTION,
-            file_name="yolov8s-worldv2_boxes.onnx",
-            input_resolution=[640, 640],
-            default_confidence=0.25
-        ),
-        lambda: YOLOv8WorldObjectDetector(input_size=640)
-    )
-    _model_reg.register(
-        ModelMetadata(
-            model_id="yunet_face_detector",
-            display_name="YuNet Face Detector",
-            capability=ModelCapability.FACE_DETECTION,
-            file_name="face_detection_yunet_2023mar.onnx",
-            input_resolution=[320, 320],
-            default_confidence=0.50
-        ),
-        lambda: YuNetFaceDetector()
-    )
-    _model_reg.register(
-        ModelMetadata(
-            model_id="sface_face_recognizer",
-            display_name="SFace Face Recognizer",
-            capability=ModelCapability.FACE_RECOGNITION,
-            file_name="face_recognition_sface_2021dec.onnx",
-            input_resolution=[112, 112]
-        ),
-        lambda: SFaceFaceRecognizer()
-    )
-    _model_reg.register(
-        ModelMetadata(
-            model_id="mobilenetv2_features",
-            display_name="MobileNetV2 Feature Extractor",
-            capability=ModelCapability.FEATURE_EXTRACTION,
-            file_name="image_classification_mobilenetv2_2022apr.onnx",
-            input_resolution=[224, 224]
-        ),
-        lambda: MobileNetV2FeatureExtractor(input_size=224)
-    )
-    _model_reg.verify_all()
+    _model_reg.ensure_standard_registered()
+    _model_reg.discover_models_dir()
 
 # Register Verified Trackers
 _tracker_reg = TrackerRegistry()

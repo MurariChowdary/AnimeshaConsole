@@ -31,25 +31,26 @@ COCO_CLASSES = [
 ]
 
 BASE_LOGISTICS_SYNONYMS: Dict[str, List[str]] = {
-    "box / package": ["cardboard box", "flat cardboard box", "shipping carton", "package", "box", "carton"],
+    "box / package": ["cardboard box", "flat cardboard box", "shipping carton", "package", "parcel", "box", "carton"],
     "sack / bag": [
-        "sack", "jute sack", "gunny bag", "woven sack", "polypropylene bag",
-        "cement bag", "rice bag", "filled industrial bag", "industrial pouch",
-        "paper gift bag", "plastic bag", "bag",
+        "sack", "jute sack", "jute bag", "burlap bag", "burlap sack", "gunny bag",
+        "woven sack", "woven bag", "polypropylene bag", "cement bag", "rice bag",
+        "filled industrial bag", "industrial pouch", "paper gift bag", "plastic bag", "bag",
     ],
     "sack": [
-        "sack", "jute sack", "gunny bag", "woven sack", "polypropylene bag",
-        "cement bag", "rice bag", "filled industrial bag",
+        "sack", "jute sack", "jute bag", "burlap bag", "burlap sack", "gunny bag",
+        "woven sack", "woven bag", "polypropylene bag", "cement bag", "rice bag",
+        "filled industrial bag",
     ],
-    "bag": ["plastic bag", "paper gift bag", "bag", "sack", "gunny bag", "woven sack"],
-    "package": ["package", "shipping carton", "cardboard box", "box", "carton"],
+    "bag": ["plastic bag", "paper gift bag", "bag", "sack", "jute bag", "burlap bag", "gunny bag", "woven sack", "woven bag"],
+    "package": ["package", "parcel", "shipping carton", "cardboard box", "box", "carton"],
 }
 
 CONVEYOR_ALIAS_ADDONS: Dict[str, List[str]] = {
-    "box / package": ["suitcase", "backpack", "handbag", "book"],
-    "sack / bag": ["suitcase", "backpack", "handbag"],
-    "sack": ["suitcase", "backpack", "handbag"],
-    "package": ["suitcase", "backpack", "handbag"],
+    "box / package": ["suitcase", "backpack", "handbag", "book", "pillow"],
+    "sack / bag": ["suitcase", "backpack", "handbag", "pillow"],
+    "sack": ["suitcase", "backpack", "handbag", "pillow"],
+    "package": ["suitcase", "backpack", "handbag", "pillow"],
 }
 
 # Backward-compatible export preserving historical alias dict

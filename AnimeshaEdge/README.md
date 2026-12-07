@@ -192,8 +192,8 @@ See [CHANGELOG.md](CHANGELOG.md) for chronological updates and [docs/benchmarks/
 | :---: | :--- | :---: | :--- | :--- | :--- | :--- |
 | **1** | Baseline checkpoint, diagnostics & docs | **Completed** | `.gitignore`, `README.md`, `CHANGELOG.md`, `docs/benchmarks/` | Verified SHA-256 parity with `C:\Animesha\src\` & video decode/stage funnel | CPU-only host (`nvidia-smi` unavailable) | `animesha-pre-industrial-upgrade` (`281b844`) |
 | **2** | Pipeline fixes (ROI/line, synonyms, counting, timing, Test Mode stream, persistence) | **Completed** | `video_pipeline_utils.py`, `ai/object_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `site_api.py`, `web/app.js` | `tests/test_phase2_pipeline.py` (5/5 passed), 7-bag regression (`7/7` exact) | CPU-only throughput (`1.7-2.5 fps`) | `81450b0` |
-| **3** | Benchmark corrected existing pipeline | **Completed** | [phase3_corrected_baseline.md](../docs/benchmarks/phase3_corrected_baseline.md) | Evaluated 4 ONNX models + `bright_belt_motion` across 7 clips (`0` empty-belt FP) | Jute & woven sacks still `0` crossings due to `_boxes` class vocabulary | Phase 3 commit on `feature/industrial-conveyor-detection` |
-| **4** | Industrial YOLO-World v2 models (`_industrial.onnx`) | Pending | `C:\Animesha\models\`, `ai/model_registry.py` | Pending | Zero-shot CLIP open-vocab may still struggle on heavily occluded sacks | — |
+| **3** | Benchmark corrected existing pipeline | **Completed** | [phase3_corrected_baseline.md](../docs/benchmarks/phase3_corrected_baseline.md) | Evaluated 4 ONNX models + `bright_belt_motion` across 7 clips (`0` empty-belt FP) | Jute & woven sacks still `0` crossings due to `_boxes` class vocabulary | `575adff` |
+| **4** | Industrial YOLO-World v2 models (`_industrial.onnx`) | **Completed** | `C:\Animesha\models\`, `ai/model_registry.py`, `ai/object_detector.py`, `benchmark_api.py`, [phase4_industrial_models.md](../docs/benchmarks/phase4_industrial_models.md) | `test_phase4_industrial.py` passed; `yolov8s_world_industrial` exact `7/7` on `WhatsApp_Video` (`conf=0.10, s=4`, `312 ms`), `0` empty-belt FP | Zero-shot CLIP still sparse (`2-12` hits) on unfamiliar brown jute/woven rice sacks (`Smart_Factory_AI`, `videoplayback_(1)`) | Phase 4 commit on `feature/industrial-conveyor-detection` |
 | **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | Pending | `item_groups.py`, `ai/`, `video_delivery_processor.py`, `unified_worker.py` | Pending | — | — |
 | **6** | Custom sack training workflow (extract, annotate, train, export, register) | Pending | `training/` / `AnimeshaEdge/src/` utilities & docs | Pending | No NVIDIA GPU locally; full training requires labeled dataset & GPU/cloud runtime | — |
 | **7** | Video Upload, Test Mode & Benchmark Lab UI diagnostics | Pending | `web/app.js`, `site_api.py`, `video_delivery_processor.py` | Pending | — | — |
@@ -211,10 +211,12 @@ Models are discovered dynamically from `C:\Animesha\models\` via `ModelRegistry.
 | `yolov8s_world_logistics` (`yolov8s-worldv2_boxes.onnx`) | YOLO-World v2 Small | 640x640 | 18 logistics/COCO classes | Verified (`ff86d1629866ae21`) | Boxes, cartons, printed bags |
 | `yolov8m_world_logistics` (`yolov8m-worldv2_boxes.onnx`) | YOLO-World v2 Medium | 640x640 | 17 logistics/COCO classes | Verified (`dfc376c674e0708c`) | Higher-accuracy box/carton benchmark |
 | `yolov8m-worldv2_512_boxes.onnx` | YOLO-World v2 Medium | 512x512 | 18 logistics/COCO classes | Verified (`a0967fdf3d173619`) | Faster medium variant |
+| `yolov8s_world_industrial` (`yolov8s-worldv2_industrial.onnx`) | YOLO-World v2 Small | 640x640 | 16 industrial sack/carton classes | Verified (`f45f04d35e4e8aad`) | Jute bags, woven bags, boxes, parcels (`47.81 MB`) |
+| `yolov8m_world_industrial` (`yolov8m-worldv2_industrial.onnx`) | YOLO-World v2 Medium | 640x640 | 16 industrial sack/carton classes | Verified (`1cf29d8a05b94a02`) | Higher-capacity industrial open-vocab (`107.02 MB`) |
 | `yolox_s_coco` (`object_detection_yolox_2022nov.onnx`) | YOLOX-S | 640x640 | 80 COCO classes | Verified (`c5c2d13e59ae883e`) | People & COCO general objects |
 | `bright_belt_motion` | Optical Flow + Foreground | 480w | Moving belt objects | Built-in | Non-neural motion fallback |
 
-*(New industrial YOLO-World models and custom-trained sack ONNX models will be registered and documented here upon validation in Phases 4 and 6.)*
+*(See [docs/benchmarks/phase4_industrial_models.md](../docs/benchmarks/phase4_industrial_models.md) for industrial ONNX export commands and full SHA-256 checksums. Custom fine-tuned ONNX models will be documented in Phase 6.)*
 
 ---
 

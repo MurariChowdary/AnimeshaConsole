@@ -2,6 +2,15 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 4: Industrial Sack YOLO-World v2 ONNX Export & Validation
+
+### Added & Updated
+- **Exported Industrial YOLO-World Models ([phase4_industrial_models.md](../docs/benchmarks/phase4_industrial_models.md)):** Exported `yolov8s-worldv2_industrial.onnx` (47.81 MB, SHA-256 `f45f04d35e4e...`) and `yolov8m-worldv2_industrial.onnx` (107.02 MB, SHA-256 `1cf29d8a05b9...`) with companion `.classes.json` (`16` industrial sack, jute/woven/burlap/cement/rice bag, carton, parcel, and `person` classes, `[1, 20, 8400]` ONNX output) without modifying existing `_boxes.onnx` models.
+- **Model Registry & Synonym Alignment ([ai/model_registry.py](src/ai/model_registry.py), [ai/object_detector.py](src/ai/object_detector.py), [benchmark_api.py](src/benchmark_api.py)):** Registered `yolov8s_world_industrial` and `yolov8m_world_industrial` alongside auto-discovery in Benchmark Lab and expanded logistics synonyms (`jute bag`, `woven bag`, `burlap bag`, `burlap sack`, `parcel`, and conveyor-only `pillow`).
+- **Validation ([tests/test_phase4_industrial.py](tests/test_phase4_industrial.py)):** Verified registry loading, ROI mapping, class-agnostic NMS/duplicate suppression (`IoU < 0.45`), exact **`7 / 7`** on `WhatsApp_Video` (`conf=0.10, stride=4`, `312.4 ms/frame`), `0` false counts on `EMPTY_BELT_STATIC`, and quantified zero-shot limits on brown jute / printed rice sacks (`acc=2–12`).
+
+---
+
 ## [2026-12-07] — Phase 3: Corrected Existing-Pipeline Benchmark & Spatial Crossing Guard
 
 ### Fixed & Verified

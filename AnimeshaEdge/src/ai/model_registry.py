@@ -485,6 +485,32 @@ class ModelRegistry:
             )
             self.register(
                 ModelMetadata(
+                    model_id="yolov8s_world_industrial",
+                    display_name="YOLOv8s-World v2 Industrial Sacks & Packages (640p)",
+                    model_type="YOLO-World v2 Small (Industrial 16-Class)",
+                    capability=ModelCapability.OBJECT_DETECTION,
+                    file_name="yolov8s-worldv2_industrial.onnx",
+                    input_resolution=[640, 640],
+                    default_confidence=0.12,
+                    compatible_engine="onnxruntime_cpu",
+                ),
+                lambda: YOLOv8WorldObjectDetector(input_size=640)
+            )
+            self.register(
+                ModelMetadata(
+                    model_id="yolov8m_world_industrial",
+                    display_name="YOLOv8m-World v2 Industrial Sacks & Packages (640p)",
+                    model_type="YOLO-World v2 Medium (Industrial 16-Class)",
+                    capability=ModelCapability.OBJECT_DETECTION,
+                    file_name="yolov8m-worldv2_industrial.onnx",
+                    input_resolution=[640, 640],
+                    default_confidence=0.12,
+                    compatible_engine="onnxruntime_cpu",
+                ),
+                lambda: YOLOv8WorldObjectDetector(input_size=640)
+            )
+            self.register(
+                ModelMetadata(
                     model_id="yunet_face_detector",
                     display_name="YuNet Face Detector",
                     model_type="YuNet",
