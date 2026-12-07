@@ -2,6 +2,20 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 6: Custom Sack Dataset, Training & ONNX Export Workflow
+
+### Added
+- **Deduplicated Frame Extractor ([extract_dataset.py](src/extract_dataset.py)):** Supports `--interval-sec`, `--interval-frames`, frame-difference deduplication (`--dedup-thresh`), negative empty-belt sampling (`--include-empty-ratio`), orientation metadata (`portrait`/`landscape`), `dataset_manifest.json`, and starter `data.yaml`.
+- **Training Pipeline ([src/training/](src/training/)):**
+  - [auto_annotate.py](src/training/auto_annotate.py): Pre-labels frames with `yolov8s-worldv2_industrial.onnx` (excluding `person`) and writes `ANNOTATION_REVIEW_REQUIRED.md`.
+  - [prepare_dataset.py](src/training/prepare_dataset.py): Validates YOLO annotations and constructs leak-free `train/val/test` splits grouped by `source_video` (or contiguous temporal chunks).
+  - [train_sack_model.py](src/training/train_sack_model.py): Ultralytics YOLOv8 fine-tuning with industrial augmentations and explicit CPU/GPU hardware detection (`--allow-cpu-training` guard).
+  - [evaluate_sack_model.py](src/training/evaluate_sack_model.py): Computes precision, recall, F1, empty-belt false positives, and CPU ms/frame on ONNX models.
+  - [export_and_register.py](src/training/export_and_register.py): Exports `animesha_sacks_v1.onnx` + `.classes.json`, checks ONNX Runtime shapes/SHA-256, and verifies `ModelRegistry` discovery.
+- **Verification ([tests/test_phase6_training.py](tests/test_phase6_training.py)):** Verified deduplicated extraction, leak-free split integrity, ONNX pre-labeler + mandatory review guide, evaluator, and hardware guard. *(Actual custom weights remain **Pending reviewed annotations / GPU hardware** on this CPU-only machine.)*
+
+---
+
 ## [2026-12-07] — Phase 5B: Experimental Hybrid Conveyor Detection (Mode C)
 
 ### Added & Integrated

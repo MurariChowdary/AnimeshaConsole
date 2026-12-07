@@ -194,8 +194,8 @@ See [CHANGELOG.md](CHANGELOG.md) for chronological updates and [docs/benchmarks/
 | **2** | Pipeline fixes (ROI/line, synonyms, counting, timing, Test Mode stream, persistence) | **Completed** | `video_pipeline_utils.py`, `ai/object_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `site_api.py`, `web/app.js` | `tests/test_phase2_pipeline.py` (5/5 passed), 7-bag regression (`7/7` exact) | CPU-only throughput (`1.7-2.5 fps`) | `81450b0` |
 | **3** | Benchmark corrected existing pipeline | **Completed** | [phase3_corrected_baseline.md](../docs/benchmarks/phase3_corrected_baseline.md) | Evaluated 4 ONNX models + `bright_belt_motion` across 7 clips (`0` empty-belt FP) | Jute & woven sacks still `0` crossings due to `_boxes` class vocabulary | `575adff` |
 | **4** | Industrial YOLO-World v2 models (`_industrial.onnx`) | **Completed** | `C:\Animesha\models\`, `ai/model_registry.py`, `ai/object_detector.py`, `benchmark_api.py`, [phase4_industrial_models.md](../docs/benchmarks/phase4_industrial_models.md) | `test_phase4_industrial.py` passed; `yolov8s_world_industrial` exact `7/7` on `WhatsApp_Video` (`conf=0.10, s=4`, `312 ms`), `0` empty-belt FP | Zero-shot CLIP still sparse (`2-12` hits) on unfamiliar brown jute/woven rice sacks (`Smart_Factory_AI`, `videoplayback_(1)`) | Phase 4 commit on `feature/industrial-conveyor-detection` |
-| **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | **Completed** | `ai/motion_detector.py`, `ai/hybrid_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `benchmarking/runner.py`, [phase5_motion_hybrid.md](../docs/benchmarks/phase5_motion_hybrid.md) | `test_phase5_detectors.py` (5/5 passed), brown jute `10` / rice sacks `7` vs `0` legacy, `0` empty-belt FP | Pure/hybrid motion can overcount unmasked worker hands inside belt ROI (`16–18` vs `7` on `WhatsApp_Video`); Hybrid labeled Experimental | Phase 5A (`4772e9a`) + Phase 5B on `feature/industrial-conveyor-detection` |
-| **6** | Custom sack training workflow (extract, annotate, train, export, register) | Pending | `training/` / `AnimeshaEdge/src/` utilities & docs | Pending | No NVIDIA GPU locally; full training requires labeled dataset & GPU/cloud runtime | — |
+| **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | **Completed** | `ai/motion_detector.py`, `ai/hybrid_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `benchmarking/runner.py`, [phase5_motion_hybrid.md](../docs/benchmarks/phase5_motion_hybrid.md) | `test_phase5_detectors.py` passed, brown jute `10` / rice sacks `7` vs `0` legacy, `0` empty-belt FP | Pure/hybrid motion can overcount unmasked worker hands inside belt ROI (`16–18` vs `7` on `WhatsApp_Video`); Hybrid labeled Experimental | Phase 5A (`4772e9a`) + Phase 5B (`8d09f90`) |
+| **6** | Custom sack training workflow (extract, annotate, train, export, register) | **Completed** | `extract_dataset.py`, `training/{prepare_dataset,auto_annotate,train_sack_model,evaluate_sack_model,export_and_register}.py`, `tests/test_phase6_training.py` | `test_phase6_training.py` passed (leak-free splits, pre-labeler, evaluator, ONNX verification) | Custom weights (`animesha_sacks_v1.onnx`) **Pending reviewed annotations / GPU hardware** (CPU-only host) | Phase 6 on `feature/industrial-conveyor-detection` |
 | **7** | Video Upload, Test Mode & Benchmark Lab UI diagnostics | Pending | `web/app.js`, `site_api.py`, `video_delivery_processor.py` | Pending | — | — |
 | **8** | Comprehensive multi-video & edge-case benchmarks | Pending | `tests/`, `docs/benchmarks/` | Pending | — | — |
 | **9** | Controlled production sync (`C:\Animesha\`) & rollback verification | Pending | `C:\Animesha\src\`, `AnimeshaEdge` service | Pending | — | — |
@@ -235,4 +235,27 @@ Models are discovered dynamically from `C:\Animesha\models\` via `ModelRegistry.
    - Synchronize the reverted `AnimeshaEdge/src/` back to `C:\Animesha\src\` and verify SHA-256 equality across all files (preserving `C:\Animesha\data\` DBs and configs).
    - Restore original model files in `C:\Animesha\models\` if a new experimental model causes regressions (existing `_boxes.onnx` files are never overwritten).
    - Restart `AnimeshaEdge` service (via `POST /api/service/restart` or `Restart-Service AnimeshaEdge`) and verify `http://127.0.0.1:8800/api/overview` + live camera workers.
+
+---
+
+## 9. Custom Industrial Sack Model Training Workflow
+
+> **Current Hardware & Model Status:** **Pending reviewed annotations / GPU hardware.** This edge workstation runs CPU-only execution (`16 GB` RAM, no NVIDIA CUDA GPU), so `train_sack_model.py` enforces an explicit GPU guard unless `--allow-cpu-training` is passed for tiny pilot checks. The full pipeline below is implemented, tested, and ready to produce `C:\Animesha\models\animesha_sacks_v1.onnx`.
+
+Keep `C:\Animesha\.venv` clean (ONNX Runtime / OpenCV / SciPy only). Run dataset prep, fine-tuning, and ONNX export from an isolated training environment (e.g., `scratch\export_venv`):
+
+1. **Extract deduplicated frames (`extract_dataset.py`):**
+   - Captures portrait & landscape frames (`--interval-sec`, `--interval-frames`, `--dedup-thresh`) and keeps empty-belt negative samples (`--include-empty-ratio`), writing `dataset_manifest.json` + starter `data.yaml`.
+2. **Pre-annotate starter labels (`src/training/auto_annotate.py`):**
+   - Runs `yolov8s-worldv2_industrial.onnx` at low confidence (`--conf 0.12`), excludes `person`, writes starter YOLO `.txt` labels, and generates `ANNOTATION_REVIEW_REQUIRED.md`.
+3. **Mandatory Human Review:**
+   - Open `images/`, `labels/`, and `data.yaml` in CVAT, Label Studio, or Roboflow. Fix missing matte brown jute sacks, remove worker/reflection false positives, and keep empty-belt `.txt` files empty.
+4. **Build leak-free train/val/test splits (`src/training/prepare_dataset.py`):**
+   - Splits by `source_video` session (or contiguous temporal blocks for single-video datasets) so adjacent video frames never leak into `val` or `test`, and sanitizes label coordinates.
+5. **Train custom detector (`src/training/train_sack_model.py`):**
+   - Fine-tunes `yolov8s.pt` with conveyor-safe augmentations (`hsv`, `degrees=10`, `scale=0.35`, `mosaic=0.70`, `flipud=0.0`). Outputs weights outside Git in `training_runs/` (gitignored).
+6. **Evaluate on held-out test split (`src/training/evaluate_sack_model.py`):**
+   - Reports precision, recall, F1, empty-belt false-positive image rate, and CPU latency (ms/frame) on the exported ONNX model.
+7. **Export & register into `C:\Animesha\models\` (`src/training/export_and_register.py`):**
+   - Exports `animesha_sacks_v1.onnx` (`opset=12`, static `640x640`), writes `animesha_sacks_v1.classes.json`, verifies CPU ONNX Runtime shapes, computes SHA-256, and registers via `ModelRegistry.discover_models_dir()`.
 
