@@ -197,8 +197,8 @@ See [CHANGELOG.md](CHANGELOG.md) for chronological updates and [docs/benchmarks/
 | **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | **Completed** | `ai/motion_detector.py`, `ai/hybrid_detector.py`, `camera_ai_config.py`, `video_delivery_processor.py`, `unified_worker.py`, `benchmarking/runner.py`, [phase5_motion_hybrid.md](../docs/benchmarks/phase5_motion_hybrid.md) | `test_phase5_detectors.py` passed, brown jute `10` / rice sacks `7` vs `0` legacy, `0` empty-belt FP | Pure/hybrid motion can overcount unmasked worker hands inside belt ROI (`16–18` vs `7` on `WhatsApp_Video`); Hybrid labeled Experimental | Phase 5A (`4772e9a`) + Phase 5B (`8d09f90`) |
 | **6** | Custom sack training workflow (extract, annotate, train, export, register) | **Completed** | `extract_dataset.py`, `training/{prepare_dataset,auto_annotate,train_sack_model,evaluate_sack_model,export_and_register}.py`, `tests/test_phase6_training.py` | `test_phase6_training.py` passed (leak-free splits, pre-labeler, evaluator, ONNX verification) | Custom weights (`animesha_sacks_v1.onnx`) **Pending reviewed annotations / GPU hardware** (CPU-only host) | `00822dd` |
 | **7** | Video Upload, Test Mode & Benchmark Lab UI diagnostics | **Completed** | `web/app.js`, `site_api.py`, `test_config.py`, `tests/test_phase7_ui_api.py` | `node --check`, `py_compile`, and `test_phase7_ui_api.py` | Live browser visual verification runs in Phase 9 after deployment | `47c490b` |
-| **8** | Comprehensive multi-video & edge-case benchmarks | **Completed** | `tests/test_phase8_acceptance.py`, [phase8_acceptance_benchmarks.md](../docs/benchmarks/phase8_acceptance_benchmarks.md) | 4-strategy benchmark comparison + `test_phase8_acceptance.py` (portrait/landscape, `<0.8s` crossings, bidirectional, empty belt, worker guard, restart persistence) | CPU host limits large ONNX real-time throughput (`~312–845 ms/f`); GPU recommended for fine-tuning | Phase 8 on `feature/industrial-conveyor-detection` |
-| **9** | Controlled production sync (`C:\Animesha\`) & rollback verification | Pending | `C:\Animesha\src\`, `AnimeshaEdge` service | Pending | — | — |
+| **8** | Comprehensive multi-video & edge-case benchmarks | **Completed** | `tests/test_phase8_acceptance.py`, [phase8_acceptance_benchmarks.md](../docs/benchmarks/phase8_acceptance_benchmarks.md) | 4-strategy benchmark comparison + `test_phase8_acceptance.py` (portrait/landscape, `<0.8s` crossings, bidirectional, empty belt, worker guard, restart persistence) | CPU host limits large ONNX real-time throughput (`~312–845 ms/f`); GPU recommended for fine-tuning | `af2f8d9` |
+| **9** | Controlled production sync (`C:\Animesha\`) & rollback verification | **Completed** | `C:\Animesha\src\`, `AnimeshaEdge` service, `_backups/pre_industrial_deploy_20261207/` | `110/110` SHA-256 parity (`0` mismatch), service Running, HTTP `200` across endpoints, DB state identical, browser UI `0` console errors | Pre-existing SPA route transition race switching `Cameras -> People` (clears on direct reload); `Restart-Service` requires admin (`POST /api/service/restart` used) | `animesha-industrial-upgrade-rc1` |
 
 ---
 
@@ -229,12 +229,24 @@ Models are discovered dynamically from `C:\Animesha\models\` via `ModelRegistry.
 ### Rollback Procedure
 1. **Git Rollback (safe, non-destructive):**
    - Inspect baseline tag: `git checkout animesha-pre-industrial-upgrade` (detached inspection or recovery branch).
-   - Revert individual commits in reverse dependency order without rewriting history:
-     `git revert <commit-hash>`
+   - Revert individual commits in reverse dependency order (newest first) without rewriting history:
+     `git revert af2f8d9 47c490b 00822dd 8d09f90 4772e9a 42367b3 575adff d791ab2 81450b0`
 2. **Production File Restoration:**
-   - Synchronize the reverted `AnimeshaEdge/src/` back to `C:\Animesha\src\` and verify SHA-256 equality across all files (preserving `C:\Animesha\data\` DBs and configs).
-   - Restore original model files in `C:\Animesha\models\` if a new experimental model causes regressions (existing `_boxes.onnx` files are never overwritten).
-   - Restart `AnimeshaEdge` service (via `POST /api/service/restart` or `Restart-Service AnimeshaEdge`) and verify `http://127.0.0.1:8800/api/overview` + live camera workers.
+   - Extract the pre-deploy archive back into `C:\Animesha\src\` (or copy the reverted `AnimeshaEdge\src\`):
+     ```powershell
+     Expand-Archive -Path "_backups\pre_industrial_deploy_20261207\C_Animesha_src_pre_deploy.zip" -DestinationPath "C:\Animesha\src" -Force
+     ```
+   - Restore `_backups\pre_industrial_deploy_20261207\config_pre_deploy.db` to `C:\Animesha\data\config.db` **only if needed** (cameras and `s2t.*` settings were not altered by the upgrade).
+   - Remove added `_industrial.onnx` files only if reverting model inventory (existing `_boxes.onnx` files remain unmodified).
+   - Restart `AnimeshaEdge` service (`Restart-Service AnimeshaEdge` in elevated PowerShell, or `POST http://127.0.0.1:8800/api/service/restart`) and verify `http://127.0.0.1:8800/api/insights/overview` + live camera workers.
+
+### Phase 9 Deployment Record
+- **Backup & Verification (`_backups/pre_industrial_deploy_20261207/`):** Verified `C_Animesha_src_pre_deploy.zip` (`182` files, `Expand-Archive` extracted `182` files cleanly), `config_pre_deploy.db` (`2` cameras via SQLite `.backup()`), `models_sha256.json` (`19` files in `C:\Animesha\models\`), and `prod_state_snapshot.json`.
+- **Parity Check:** `110` files synchronized to `C:\Animesha\src\` with `0` missing and `0` SHA-256 mismatches; `yolov8s_world_industrial` and `yolov8m_world_industrial` verified in `ModelRegistry`; all three `_boxes.onnx` files matched pre-deploy SHA-256 checksums.
+- **Service Restart & HTTP Verification:** `Restart-Service AnimeshaEdge` returned access denied in non-admin context; documented `POST http://127.0.0.1:8800/api/service/restart` restarted the service cleanly (`AnimeshaEdge` status: `Running`). Verified HTTP `200` on `/`, `/api/insights/overview`, `/api/summary`, `/api/services`, `/api/deliveries/presets`, `/api/ai/catalog`, and `/api/benchmark/models` (`/api/overview` is not an active route and returns `404`).
+- **Database Snapshot Diff:** Post-restart `cameras` (`2`) and `s2t.*` settings (`10` keys) matched pre-deploy snapshot byte-for-byte; `s2t_snapshots` remained `7 -> 7`; `ai_presets` updated `6 -> 7` (built-in preset seeded); `events` updated `672 -> 677` from normal live camera activity (`crossings` remained `68 -> 68`).
+- **Live Browser Verification:** Visited Overview, Live view, Cameras, People, Items & tags (`Upload Conveyor Video` modal controls), Test Mode (`Config` tab), AI Benchmark Lab (`#/benchmark`), and Settings in Chrome with `0` JS console or uncaught page errors (note a pre-existing SPA transition race navigating `Cameras -> People` renders cleanly on reload).
+- **Release Tag:** `animesha-industrial-upgrade-rc1` (on `feature/industrial-conveyor-detection`; not merged into `main`).
 
 ---
 

@@ -2,6 +2,16 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 9: Controlled Production Deployment & Rollback Verification (`animesha-industrial-upgrade-rc1`)
+
+### Deployed & Verified
+- **Pre-Deploy Backup (`_backups/pre_industrial_deploy_20261207/`):** Created `C_Animesha_src_pre_deploy.zip` (`182` files, verified extractable to `182` files), SQLite `.backup()` copy `config_pre_deploy.db` (`2` cameras), `models_sha256.json` (`19` model files), and `prod_state_snapshot.json`.
+- **Production Sync & Parity:** Synchronized `AnimeshaEdge/src/` to `C:\Animesha\src\` (`110` source files verified via SHA-256 with `0` missing and `0` mismatched). Confirmed `yolov8s_world_industrial` and `yolov8m_world_industrial` verified in `ModelRegistry`, while existing `_boxes.onnx` weights remained byte-for-byte unchanged.
+- **Service Restart & HTTP Verification:** Triggered documented `POST /api/service/restart` (`Restart-Service` returned access denied in non-admin shell); verified `AnimeshaEdge` service Running and HTTP `200` on `/`, `/api/insights/overview`, `/api/summary`, `/api/services`, `/api/deliveries/presets`, `/api/ai/catalog`, and `/api/benchmark/models` (`/api/overview` is not an active route and returns `404`).
+- **State Integrity & Browser Verification:** Post-restart DB diff confirmed `cameras` (`2`) and `s2t.*` settings (`10` keys) identical (`s2t_snapshots` `7->7`, `ai_presets` `6->7`, `events` `672->677` normal live activity). Live Chrome verification across Overview, Live view, Cameras, People, Items & tags (`Upload Conveyor Video` modal controls), Test Mode (`Config` tab), AI Benchmark Lab (`#/benchmark`), and Settings reported `0` JavaScript console or uncaught page errors (noting a pre-existing SPA transition race from `Cameras -> People` that renders cleanly on reload).
+
+---
+
 ## [2026-12-07] — Phase 8: Multi-Video Consolidation & Edge-Case Acceptance Verification
 
 ### Added & Verified
