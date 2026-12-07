@@ -181,3 +181,56 @@ Before unification changes were made, complete verified archives were created in
 - `FaceRecognition_src_pre_unification.zip` (SHA-256: `265771bf2d86d5a78ad9c29e1a658a4fc922ae377c961bafe1a47a24db149c96`)
 - `baseline_sha256_manifest.json`: Full SHA-256 manifest of 185 source files and 14 neural network models.
 - **Integrity Test:** All archives verified with zero corruption. Original builds remain intact.
+
+---
+
+## 6. Industrial Conveyor Upgrade — Implementation Progress & Roadmap
+
+See [CHANGELOG.md](CHANGELOG.md) for chronological updates and [docs/benchmarks/baseline_phase1.md](../docs/benchmarks/baseline_phase1.md) for empirical benchmark logs.
+
+| Phase | Feature / Scope | Status | Affected Components | Validation | Known Limitations | Git Ref |
+| :---: | :--- | :---: | :--- | :--- | :--- | :--- |
+| **1** | Baseline checkpoint, diagnostics & docs | **Completed** | `.gitignore`, `README.md`, `CHANGELOG.md`, `docs/benchmarks/` | Verified SHA-256 parity with `C:\Animesha\src\` & video decode/stage funnel | CPU-only host (`nvidia-smi` unavailable) | `animesha-pre-industrial-upgrade` (`281b844`) |
+| **2** | Pipeline fixes (ROI/line, synonyms, counting, timing, Test Mode stream, persistence) | Pending | `ai/object_detector.py`, `video_delivery_processor.py`, `unified_worker.py`, `site_api.py`, `web/app.js` | Pending | — | — |
+| **3** | Benchmark corrected existing pipeline | Pending | `docs/benchmarks/` | Pending | — | — |
+| **4** | Industrial YOLO-World v2 models (`_industrial.onnx`) | Pending | `C:\Animesha\models\`, `ai/model_registry.py` | Pending | Zero-shot CLIP open-vocab may still struggle on heavily occluded sacks | — |
+| **5** | Selectable AI, Motion Assisted & Hybrid (Experimental) detection | Pending | `item_groups.py`, `ai/`, `video_delivery_processor.py`, `unified_worker.py` | Pending | — | — |
+| **6** | Custom sack training workflow (extract, annotate, train, export, register) | Pending | `training/` / `AnimeshaEdge/src/` utilities & docs | Pending | No NVIDIA GPU locally; full training requires labeled dataset & GPU/cloud runtime | — |
+| **7** | Video Upload, Test Mode & Benchmark Lab UI diagnostics | Pending | `web/app.js`, `site_api.py`, `video_delivery_processor.py` | Pending | — | — |
+| **8** | Comprehensive multi-video & edge-case benchmarks | Pending | `tests/`, `docs/benchmarks/` | Pending | — | — |
+| **9** | Controlled production sync (`C:\Animesha\`) & rollback verification | Pending | `C:\Animesha\src\`, `AnimeshaEdge` service | Pending | — | — |
+
+---
+
+## 7. Supported Models & Discovery Reference
+
+Models are discovered dynamically from `C:\Animesha\models\` via `ModelRegistry.discover_models_dir()` using companion `.classes.json` sidecar files.
+
+| Model Identifier / File | Architecture | Input Size | Classes | Status | Primary Use |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `yolov8s_world_logistics` (`yolov8s-worldv2_boxes.onnx`) | YOLO-World v2 Small | 640x640 | 18 logistics/COCO classes | Verified (`ff86d1629866ae21`) | Boxes, cartons, printed bags |
+| `yolov8m_world_logistics` (`yolov8m-worldv2_boxes.onnx`) | YOLO-World v2 Medium | 640x640 | 17 logistics/COCO classes | Verified (`dfc376c674e0708c`) | Higher-accuracy box/carton benchmark |
+| `yolov8m-worldv2_512_boxes.onnx` | YOLO-World v2 Medium | 512x512 | 18 logistics/COCO classes | Verified (`a0967fdf3d173619`) | Faster medium variant |
+| `yolox_s_coco` (`object_detection_yolox_2022nov.onnx`) | YOLOX-S | 640x640 | 80 COCO classes | Verified (`c5c2d13e59ae883e`) | People & COCO general objects |
+| `bright_belt_motion` | Optical Flow + Foreground | 480w | Moving belt objects | Built-in | Non-neural motion fallback |
+
+*(New industrial YOLO-World models and custom-trained sack ONNX models will be registered and documented here upon validation in Phases 4 and 6.)*
+
+---
+
+## 8. Deployment & Rollback Procedure
+
+- **Development Workspace:** `c:\src\Working now!\SangamConveyorBelt\AnimeshaEdge\`
+- **Production Installation:** `C:\Animesha\` (`src\`, `models\`, `data\`, `.venv\`)
+- **Service Control:** Windows Service `AnimeshaEdge` (`C:\Animesha\service\AnimeshaService.exe`, console on `http://127.0.0.1:8800`)
+
+### Rollback Procedure
+1. **Git Rollback (safe, non-destructive):**
+   - Inspect baseline tag: `git checkout animesha-pre-industrial-upgrade` (detached inspection or recovery branch).
+   - Revert individual commits in reverse dependency order without rewriting history:
+     `git revert <commit-hash>`
+2. **Production File Restoration:**
+   - Synchronize the reverted `AnimeshaEdge/src/` back to `C:\Animesha\src\` and verify SHA-256 equality across all files (preserving `C:\Animesha\data\` DBs and configs).
+   - Restore original model files in `C:\Animesha\models\` if a new experimental model causes regressions (existing `_boxes.onnx` files are never overwritten).
+   - Restart `AnimeshaEdge` service (via `POST /api/service/restart` or `Restart-Service AnimeshaEdge`) and verify `http://127.0.0.1:8800/api/overview` + live camera workers.
+
