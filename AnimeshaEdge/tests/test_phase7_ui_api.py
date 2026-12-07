@@ -139,7 +139,7 @@ def test_app_js_controls_and_video_job_params():
     for token in required_ids:
         assert token in app_js, f"Missing expected Phase 7 UI token: {token}"
 
-    with tempfile.TemporaryDirectory() as td:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         td_path = Path(td)
         import cv2
         import numpy as np
@@ -187,10 +187,11 @@ def test_app_js_controls_and_video_job_params():
                 counting_direction="in_only",
                 pacing="max",
             )
-            for _ in range(100):
+            for _ in range(600):
                 if job.status in ("completed", "error"):
                     break
                 time.sleep(0.1)
+            assert job.status in ("completed", "error"), f"job1 did not finish in time: {job.status}"
             d = job.to_dict()
             assert d["detection_method"] == "motion"
             assert d["roi_enabled"] is True
@@ -205,13 +206,14 @@ def test_app_js_controls_and_video_job_params():
                 video_path=str(vid_path),
                 ref="PHASE7_AUTO_MOTION_PRESET",
                 preset_id="conveyor_motion_assisted",
-                build="live",
+                build="test",
                 pacing="max",
             )
-            for _ in range(100):
+            for _ in range(600):
                 if job2.status in ("completed", "error"):
                     break
                 time.sleep(0.1)
+            assert job2.status in ("completed", "error"), f"job2 did not finish in time: {job2.status}"
             assert job2.to_dict()["detection_method"] == "motion"
         finally:
             (

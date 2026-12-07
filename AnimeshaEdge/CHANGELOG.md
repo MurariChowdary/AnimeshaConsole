@@ -2,6 +2,14 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 8: Multi-Video Consolidation & Edge-Case Acceptance Verification
+
+### Added & Verified
+- **Edge-Case & Regression Suite ([tests/test_phase8_acceptance.py](tests/test_phase8_acceptance.py)):** Verified Portrait (`480x854`) + Landscape (`854x480`) orientations, `<0.8s` rapid consecutive crossings, non-cancelling bidirectional `IN`/`OUT` + `net_count` summaries, `0` false positives on empty belts across Motion & Hybrid, Hybrid `"person"` worker-exclusion guards leaving valid sacks intact, and `VideoDeliveryProcessor` persistence across service restarts.
+- **Consolidated 4-Strategy Benchmark Report ([phase8_acceptance_benchmarks.md](../docs/benchmarks/phase8_acceptance_benchmarks.md)):** Documented side-by-side empirical results across Legacy Fixed, Industrial YOLO-World v2, Upgraded Motion (`ConveyorMotionDetector`), Hybrid Experimental, and Custom Training readiness (`Pending reviewed annotations / GPU hardware`).
+
+---
+
 ## [2026-12-07] — Phase 7: Video Upload, Test Mode & Benchmark Lab UI Diagnostics
 
 ### Added & Updated
