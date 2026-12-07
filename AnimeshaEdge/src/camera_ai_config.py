@@ -352,6 +352,49 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "motion": {"mode": "conveyor_motion", "belt_learning_frames": 120},
         },
     ),
+    "conveyor_hybrid_experimental": _make_preset(
+        preset_id="conveyor_hybrid_experimental",
+        name="Conveyor Belt — Hybrid (Experimental Neural + Motion)",
+        purpose="conveyor_counting",
+        description="Experimental hybrid mode combining Industrial YOLO-World labels with MOG2+Lab+Flow motion promotion inside ROI and worker-exclusion guards.",
+        overrides={
+            "model": {
+                "model_id": "yolov8s_world_industrial",
+                "file_name": "yolov8s-worldv2_industrial.onnx",
+                "engine": "onnxruntime_cpu",
+                "input_size": 640,
+                "frame_stride": 2,
+            },
+            "detection": {
+                "detection_method": "hybrid",
+                "confidence_threshold": 0.12,
+                "nms_iou_threshold": 0.45,
+                "class_masking_enabled": True,
+                "conveyor_alias_fallback": True,
+                "target_classes": ["sack / bag", "box / package"],
+                "exclude_people_from_counts": True,
+                "min_object_area_pct": 0.30,
+                "max_object_height_pct": 80.0,
+                "containment_filter_enabled": True,
+                "containment_iou_threshold": 0.60,
+                "duplicate_iou_threshold": 0.35,
+            },
+            "roi": {"enabled": True, "mode": "rectangle", "bounds": [0.15, 0.12, 0.85, 0.88]},
+            "tracking": {
+                "tracker_id": "hungarian_velocity",
+                "class_aware": False,
+                "high_threshold": 0.14,
+                "low_threshold": 0.08,
+                "min_hits": 2,
+                "max_age_seconds": 0.9,
+                "iou_gate": 0.12,
+                "stationary_suppression_enabled": True,
+                "min_displacement_norm": 0.025,
+            },
+            "counting": {"enabled": True, "direction": "both", "min_hits_before_crossing": 2, "min_side_dwell": 1},
+            "motion": {"mode": "hybrid", "belt_learning_frames": 120},
+        },
+    ),
     "general_object_detection": _make_preset(
         preset_id="general_object_detection",
         name="General Object Detection",
@@ -517,6 +560,10 @@ def validate_ai_config(
                 "Best for distinct moving sacks on stationary backgrounds; dense workers inside ROI may also generate motion blobs unless Hybrid mode is used."
             )
     else:
+        if det_method == "hybrid":
+            warnings.append(
+                "Experimental Hybrid mode active: keeps strong neural detections, excludes neural 'person' worker zones from motion, and promotes persistent unlabelled moving conveyor objects."
+            )
         meta = mreg.get_metadata(model_id)
         if not meta and model_cfg.get("file_name"):
             meta = mreg.get_by_filename(model_cfg["file_name"])

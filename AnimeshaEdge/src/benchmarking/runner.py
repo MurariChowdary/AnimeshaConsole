@@ -86,6 +86,13 @@ class BenchmarkRunner:
             if eff_method == "motion":
                 from ai.motion_detector import ConveyorMotionDetector
                 detector = ConveyorMotionDetector()
+            elif eff_method == "hybrid":
+                from ai.hybrid_detector import HybridConveyorDetector
+                from ai.motion_detector import ConveyorMotionDetector
+                detector = HybridConveyorDetector(
+                    ai_detector=self.model_reg.get_provider(model_id),
+                    motion_detector=ConveyorMotionDetector(),
+                )
             else:
                 detector = self.model_reg.get_provider(model_id)
             tracker = self.tracker_reg.get_tracker(tracker_id)

@@ -274,6 +274,11 @@ class UnifiedCameraWorker:
         if det_method == "motion":
             from .ai.motion_detector import ConveyorMotionDetector
             self.detector = ConveyorMotionDetector(work_width=min(req_size, 420) if req_size > 0 else 420)
+        elif det_method == "hybrid":
+            from .ai.hybrid_detector import HybridConveyorDetector
+            from .ai.motion_detector import ConveyorMotionDetector
+            ai_prov = self.model_reg.get_provider(model_id, input_size=req_size)
+            self.detector = HybridConveyorDetector(ai_detector=ai_prov, motion_detector=ConveyorMotionDetector())
         else:
             self.detector = self.model_reg.get_provider(model_id, input_size=req_size)
 

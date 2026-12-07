@@ -2,6 +2,15 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 5B: Experimental Hybrid Conveyor Detection (Mode C)
+
+### Added & Integrated
+- **`HybridConveyorDetector` ([ai/hybrid_detector.py](src/ai/hybrid_detector.py)):** Combines `yolov8s_world_industrial` semantic boxes with `ConveyorMotionDetector` inside ROI: retains neural product classes, routes neural `"person"` detections as spatial worker-exclusion guards, deduplicates overlapping AI + motion boxes, and promotes persistent unlabelled moving objects (`moving_item`).
+- **Unified Routing & Presets ([camera_ai_config.py](src/camera_ai_config.py), [video_delivery_processor.py](src/video_delivery_processor.py), [unified_worker.py](src/unified_worker.py), [benchmarking/runner.py](src/benchmarking/runner.py), [site_api.py](src/site_api.py)):** Added `conveyor_hybrid_experimental` preset, `detection_method="hybrid"` execution, and worker-exclusion / deduplication integration tests ([tests/test_phase5_detectors.py](tests/test_phase5_detectors.py)).
+- **Benchmarks ([phase5_motion_hybrid.md](../docs/benchmarks/phase5_motion_hybrid.md)):** Recorded full Mode B vs Mode C results across 6 clips (`Smart_Factory_AI`: `9`, `videoplayback_(1)`: `3` with `58` worker guards, `Product_counting`: `23`, `videoplayback`: `9`, `EMPTY_BELT_STATIC`: `0` FP).
+
+---
+
 ## [2026-12-07] — Phase 5A: Upgraded Motion-Assisted Conveyor Detection (Mode B)
 
 ### Added & Updated

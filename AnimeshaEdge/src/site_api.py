@@ -2637,6 +2637,7 @@ def _write_test_runtime_json(config: ConfigStore, data_dir: Path, tcfg: dict) ->
     except Exception:
         pass
 
+    det_method = (det.get("detection_method") or ("hybrid" if tcfg.get("motion", {}).get("enabled") else "ai")).strip().lower()
     ai_cfg = deep_merge_ai_config(BASE_AI_CONFIG, {
         "purpose": "general_detection",
         "preset_id": "custom",
@@ -2647,6 +2648,7 @@ def _write_test_runtime_json(config: ConfigStore, data_dir: Path, tcfg: dict) ->
             "frame_stride": int(det.get("frame_stride", 1)),
         },
         "detection": {
+            "detection_method": det_method,
             "confidence_threshold": float(det.get("confidence_floor", 0.25)),
             "nms_iou_threshold": float(det.get("nms_threshold", 0.45)),
             "class_masking_enabled": bool(det.get("class_masking_enabled", True)),

@@ -434,7 +434,12 @@ class VideoDeliveryProcessor:
         if resolved_cfg is None and has_explicit_ai_override:
             try:
                 from .camera_ai_config import BUILTIN_PRESETS
-                fallback_pid = "conveyor_motion_assisted" if req_method == "motion" else "conveyor_standard_neural"
+                if req_method == "motion":
+                    fallback_pid = "conveyor_motion_assisted"
+                elif req_method == "hybrid":
+                    fallback_pid = "conveyor_hybrid_experimental"
+                else:
+                    fallback_pid = "conveyor_standard_neural"
                 resolved_cfg = copy.deepcopy(BUILTIN_PRESETS[fallback_pid]["config"])
             except Exception:
                 resolved_cfg = None
@@ -577,9 +582,10 @@ class VideoDeliveryProcessor:
                     self._process_live_build(cap, job, video_fps)
                 else:
                     self._process_unified_ai_config(cap, job, video_fps)
-            elif job.detection_method == "motion":
+            elif job.detection_method in ("motion", "hybrid"):
                 from .camera_ai_config import BUILTIN_PRESETS
-                job.ai_config = copy.deepcopy(BUILTIN_PRESETS["conveyor_motion_assisted"]["config"])
+                pid_map = {"motion": "conveyor_motion_assisted", "hybrid": "conveyor_hybrid_experimental"}
+                job.ai_config = copy.deepcopy(BUILTIN_PRESETS[pid_map[job.detection_method]]["config"])
                 self._process_unified_ai_config(cap, job, video_fps)
             elif job.build == "live":
                 self._process_live_build(cap, job, video_fps)
@@ -660,6 +666,13 @@ class VideoDeliveryProcessor:
             detector = ConveyorMotionDetector(work_width=int(mod_cfg.get("input_size") or 420))
             job.loaded_model = "conveyor_motion_detector"
             job.model_id = "conveyor_motion_assisted"
+        elif eff_method == "hybrid":
+            from .ai.hybrid_detector import HybridConveyorDetector
+            from .ai.motion_detector import ConveyorMotionDetector
+            ai_prov = mreg.get_provider(mod_cfg["model_id"], input_size=int(mod_cfg.get("input_size") or 640))
+            detector = HybridConveyorDetector(ai_detector=ai_prov, motion_detector=ConveyorMotionDetector())
+            job.loaded_model = f"hybrid:{mod_cfg['file_name'] or mod_cfg['model_id']}"
+            job.model_id = mod_cfg["model_id"]
         else:
             detector = mreg.get_provider(mod_cfg["model_id"], input_size=int(mod_cfg.get("input_size") or 640))
             job.loaded_model = mod_cfg["file_name"] or mod_cfg["model_id"]
@@ -770,6 +783,7 @@ class VideoDeliveryProcessor:
                     job.last_raw_detections = raw_n
                     job.last_accepted_detections = acc_n
                     job.raw_detections += raw_n
+                    job.motion_candidates += int(diag.get("motion_raw", raw_n if eff_method == "motion" else 0))
                     job.passed_confidence += pass_conf
                     job.passed_class += pass_cls
                     job.passed_roi += acc_n

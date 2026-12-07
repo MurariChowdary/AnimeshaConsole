@@ -154,9 +154,18 @@ def test_motion_preset_validation():
     assert res["config"]["detection"]["detection_method"] == "motion"
 
 
+def test_hybrid_preset_validation():
+    cfg = BUILTIN_PRESETS["conveyor_hybrid_experimental"]["config"]
+    res = validate_ai_config(cfg)
+    assert res["ok"], f"Expected conveyor_hybrid_experimental to validate: {res['errors']}"
+    assert res["config"]["detection"]["detection_method"] == "hybrid"
+    assert any("hybrid" in w.lower() for w in res["warnings"])
+
+
 if __name__ == "__main__":
     test_motion_detector_empty_belt_zero_fp()
     test_motion_detector_dark_brown_jute_sack_and_lighting_guard()
     test_hybrid_worker_exclusion_and_deduplication()
     test_motion_preset_validation()
+    test_hybrid_preset_validation()
     print("ALL PHASE 5 DETECTOR TESTS PASSED!")
