@@ -1617,34 +1617,36 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         from .camera_ai_config import PURPOSES
         mreg = ModelRegistry()
         mreg.set_models_dir(resolve_default_models_dir())
-        models = mreg.discover_models_dir()
-        # Add non-neural Optical-Flow Bright Motion descriptor cleanly as an explicit entry
+        mreg.ensure_standard_registered()
+        mreg.discover_models_dir()
+        models = mreg.list_models(verified_only=True)
+        # Add upgraded non-neural Conveyor Motion Assisted detector descriptor
         models_with_motion = list(models) + [{
-            "model_id": "bright_belt_motion",
-            "display_name": "Optical Flow + Bright Item Detector (Motion Assisted)",
-            "model_type": "Non-Neural Optical Flow",
+            "model_id": "conveyor_motion_assisted",
+            "display_name": "Conveyor Motion Detector (MOG2 + Lab + Optical Flow)",
+            "model_type": "Non-Neural Motion & Flow",
             "capability": "motion_analysis",
-            "file_name": "bright_motion_heuristic",
-            "input_resolution": [480, 480],
-            "classes": ["moving_bright_item"],
-            "class_count": 1,
-            "default_confidence": 0.50,
-            "default_nms": 0.45,
+            "file_name": "conveyor_motion_detector",
+            "input_resolution": [420, 420],
+            "classes": ["sack / bag", "moving_item"],
+            "class_count": 2,
+            "default_confidence": 0.25,
+            "default_nms": 0.50,
             "file_size_bytes": 0,
             "file_size_mb": 0.0,
             "sha256": None,
             "is_verified": True,
             "status": "ready",
             "error_message": None,
-            "compatible_engine": "opencv_optical_flow",
+            "compatible_engine": "opencv_motion",
             "capabilities_meta": {
                 "has_person": False,
-                "has_sack_class": False,
+                "has_sack_class": True,
                 "has_box_class": False,
-                "has_bag_approx": False,
+                "has_bag_approx": True,
                 "has_face": False,
                 "is_open_vocab_compiled": False,
-                "class_count": 1,
+                "class_count": 2,
             },
         }]
         treg = TrackerRegistry()
@@ -1698,7 +1700,13 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         exported = export_safe_ai_config(cam.label, cam.ai_config or {})
         handler._json(exported)
     elif route == "/api/deliveries/presets":
+        from .ai.model_registry import ModelRegistry, resolve_default_models_dir
         from .camera_ai_config import PURPOSES
+        mreg = ModelRegistry()
+        mreg.set_models_dir(resolve_default_models_dir())
+        mreg.ensure_standard_registered()
+        mreg.discover_models_dir()
+        obj_models = [m for m in mreg.list_models(verified_only=True) if m.get("capability") == "object_detection"]
         cams = [
             {
                 "slot": c.slot,
@@ -1713,6 +1721,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         handler._json({
             "presets": [p for p in config.list_ai_presets() if p["purpose"] in ("conveyor_counting", "general_detection", "custom", "people_counting")],
             "cameras": cams,
+            "models": obj_models,
             "purposes": list(PURPOSES.values()),
         })
     elif route == "/api/cameras/connection-status":

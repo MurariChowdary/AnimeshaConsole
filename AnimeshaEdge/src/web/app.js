@@ -4765,6 +4765,33 @@ PAGES.items = async (el) => {
     if (hudActive) hudActive.textContent = `${j.active_items_count || 0}`;
     if (hudFrame) hudFrame.textContent = `${j.current_frame || 0} / ${j.total_frames || 0}`;
 
+    const funnelRow = $("#videoFunnelRow", document);
+    if (funnelRow) {
+      const mth = (j.detection_method || "ai").toUpperCase();
+      const modLbl = j.loaded_model || j.model_id || j.preset_id || "auto";
+      const avgMs = Number(j.avg_latency_ms || 0).toFixed(1);
+      funnelRow.innerHTML = `
+        <span>Method: <b style="color:#38bdf8">${esc(mth)}</b></span>
+        <span>Model: <b style="color:#e2e8f0">${esc(modLbl)}</b></span>
+        <span>Latency: <b style="color:#a78bfa">${avgMs} ms/f</b></span>
+        <span style="color:#475569">|</span>
+        <span>Decoded: <b>${j.frames_decoded || 0}</b> → Proc: <b>${j.frames_processed || 0}</b> → Raw: <b>${j.raw_detections || 0}</b> → Accepted: <b style="color:#4ade80">${j.accepted_detections || 0}</b> → Tracks: <b>${j.confirmed_tracks || 0}</b> → Counted: <b style="color:#38bdf8">${j.total_count || 0}</b></span>
+      `;
+    }
+    const diagNote = $("#videoDiagnosticNote", document);
+    if (diagNote) {
+      if (j.diagnostic_message) {
+        const isWarn = (j.total_count || 0) === 0 || (j.accepted_detections || 0) === 0;
+        diagNote.style.display = "block";
+        diagNote.style.borderColor = isWarn ? "rgba(245,158,11,0.45)" : "rgba(56,189,248,0.35)";
+        diagNote.style.background = isWarn ? "rgba(245,158,11,0.10)" : "rgba(56,189,248,0.08)";
+        diagNote.style.color = isWarn ? "#fcd34d" : "#bae6fd";
+        diagNote.textContent = j.diagnostic_message;
+      } else {
+        diagNote.style.display = "none";
+      }
+    }
+
     // Live frame stream loader
     if (liveImg && j.ref && !activeLiveFrameLoading && j.status === "processing") {
       activeLiveFrameLoading = true;
@@ -5254,6 +5281,53 @@ PAGES.items = async (el) => {
                 </span>
               </label>
 
+              <!-- Detection Method, Model, Threshold, Masking & Independent ROI Tuning -->
+              <div style="background:rgba(15,23,42,0.6);border:1px solid rgba(56,189,248,0.22);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:10px">
+                <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(140px, 1fr));gap:8px">
+                  <label class="field" style="margin:0">
+                    <span class="small" style="font-weight:600">Detection Method</span>
+                    <select id="videoDetectionMethod" class="input sm">
+                      <option value="">Auto (Preset Default)</option>
+                      <option value="ai">AI Model (YOLO / World)</option>
+                      <option value="motion">Motion Assisted (Jute / Matte Bags)</option>
+                      <option value="hybrid">Hybrid (AI + Motion, Experimental)</option>
+                    </select>
+                  </label>
+                  <label class="field" style="margin:0">
+                    <span class="small" style="font-weight:600">AI Model Override</span>
+                    <select id="videoModelSelect" class="input sm">
+                      <option value="">Auto (Preset Default)</option>
+                    </select>
+                  </label>
+                  <label class="field" style="margin:0">
+                    <span class="small" style="font-weight:600">Counting Direction</span>
+                    <select id="videoDirectionSelect" class="input sm">
+                      <option value="both" selected>Both (IN + OUT)</option>
+                      <option value="in_only">IN Only</option>
+                      <option value="out_only">OUT Only</option>
+                    </select>
+                  </label>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px">
+                  <div style="flex:1;min-width:160px">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;margin-bottom:2px">
+                      <span style="font-weight:600;color:var(--ink-2)">Confidence Floor</span>
+                      <span id="videoConfBadge" class="badge mono" style="font-size:11px;background:#1e293b;color:#38bdf8">0.15</span>
+                    </div>
+                    <input type="range" id="videoConfSlider" min="0.05" max="0.70" step="0.01" value="0.15" style="width:100%">
+                  </div>
+                  <label class="row" style="align-items:center;gap:6px;cursor:pointer;user-select:none;margin:0">
+                    <input type="checkbox" id="videoClassMaskCheck" checked style="width:15px;height:15px;accent-color:#0284c7">
+                    <span style="font-size:12px;font-weight:600">Class Masking</span>
+                  </label>
+                  <label class="row" style="align-items:center;gap:6px;cursor:pointer;user-select:none;margin:0">
+                    <input type="checkbox" id="videoRoiToggle" style="width:15px;height:15px;accent-color:#22c55e">
+                    <span style="font-size:12px;font-weight:600">Detection ROI</span>
+                    <span id="videoRoiBoundsBadge" class="badge mono" style="font-size:10.5px;background:#1e293b;color:#94a3b8">Full Frame</span>
+                  </label>
+                </div>
+              </div>
+
               <label class="field">
                 <span style="font-weight:600;display:flex;align-items:center;justify-content:space-between">
                   <span id="videoLineFieldLabel">Virtual Counting Line:</span>
@@ -5350,6 +5424,16 @@ PAGES.items = async (el) => {
             <div style="width:100%;height:8px;background:rgba(255,255,255,0.1);border-radius:4px;overflow:hidden;margin-bottom:8px">
               <div id="videoProgressBar" style="width:${activeVideoJob?.progress_percent || 0}%;height:100%;background:linear-gradient(90deg, #0ea5e9, #38bdf8);transition:width 0.2s"></div>
             </div>
+
+            <!-- Pipeline Stage Funnel & Diagnostics -->
+            <div id="videoFunnelRow" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:11.5px;color:#cbd5e1;background:rgba(15,23,42,0.75);border:1px solid rgba(255,255,255,0.08);border-radius:6px;padding:8px 10px;margin-bottom:8px;font-family:monospace">
+              <span>Method: <b style="color:#38bdf8">${esc((activeVideoJob?.detection_method || "ai").toUpperCase())}</b></span>
+              <span>Model: <b style="color:#e2e8f0">${esc(activeVideoJob?.loaded_model || activeVideoJob?.model_id || activeVideoJob?.preset_id || "auto")}</b></span>
+              <span>Latency: <b style="color:#a78bfa">${Number(activeVideoJob?.avg_latency_ms || 0).toFixed(1)} ms/f</b></span>
+              <span style="color:#475569">|</span>
+              <span>Decoded: <b>${activeVideoJob?.frames_decoded || 0}</b> → Proc: <b>${activeVideoJob?.frames_processed || 0}</b> → Raw: <b>${activeVideoJob?.raw_detections || 0}</b> → Accepted: <b style="color:#4ade80">${activeVideoJob?.accepted_detections || 0}</b> → Tracks: <b>${activeVideoJob?.confirmed_tracks || 0}</b> → Counted: <b style="color:#38bdf8">${activeVideoJob?.total_count || 0}</b></span>
+            </div>
+            <div id="videoDiagnosticNote" style="display:${activeVideoJob?.diagnostic_message ? 'block' : 'none'};font-size:12px;line-height:1.45;padding:9px 12px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.10);color:#fcd34d;margin-bottom:8px">${esc(activeVideoJob?.diagnostic_message || '')}</div>
 
             <div id="videoCompleteNotice" style="display:${(activeVideoJob && activeVideoJob.status === 'completed' && activeDeliveryRef === activeVideoJob.ref) ? 'flex' : 'none'};margin-top:14px;padding:14px 18px;background:rgba(34,197,94,0.15);border:1px solid #22c55e;border-radius:8px;align-items:center;justify-content:space-between">
               <div style="display:flex;align-items:center;gap:12px">
@@ -5953,11 +6037,35 @@ PAGES.items = async (el) => {
     const dismissErrorBtn = $("#btnDismissVideoError", body);
     const goToDelivBtn = $("#btnGoToDelivery", body);
 
+    const methodSelect = $("#videoDetectionMethod", body);
+    const modelSelect = $("#videoModelSelect", body);
+    const dirSelect = $("#videoDirectionSelect", body);
+    const confSlider = $("#videoConfSlider", body);
+    const confBadge = $("#videoConfBadge", body);
+    const maskCheck = $("#videoClassMaskCheck", body);
+    const roiToggle = $("#videoRoiToggle", body);
+    const roiBoundsBadge = $("#videoRoiBoundsBadge", body);
+
     let selectedVideoFile = null;
     let pollInterval = null;
     let currentVideoLine = { p1: [0.5, 0.0], p2: [0.5, 1.0], mode: "line", flip: false };
+    let currentVideoRoi = { enabled: false, mode: "rectangle", bounds: [0.15, 0.12, 0.85, 0.88] };
     let videoLineEditorInstance = null;
-    let deliveryPresetsMeta = { presets: [], cameras: [] };
+    let deliveryPresetsMeta = { presets: [], cameras: [], models: [] };
+
+    const updateRoiBadgeUI = () => {
+      if (roiToggle) roiToggle.checked = Boolean(currentVideoRoi.enabled);
+      if (roiBoundsBadge) {
+        if (currentVideoRoi.enabled && Array.isArray(currentVideoRoi.bounds) && currentVideoRoi.bounds.length === 4) {
+          const b = currentVideoRoi.bounds.map(v => Number(v).toFixed(2));
+          roiBoundsBadge.textContent = `[${b[0]}, ${b[1]}] → [${b[2]}, ${b[3]}]`;
+          roiBoundsBadge.style.color = "#4ade80";
+        } else {
+          roiBoundsBadge.textContent = "Full Frame";
+          roiBoundsBadge.style.color = "#94a3b8";
+        }
+      }
+    };
 
     const resolvePresetChoice = (val) => {
       const v = String(val || "preset:conveyor_standard_neural");
@@ -5969,61 +6077,133 @@ PAGES.items = async (el) => {
         const det = ai.detection || {};
         const trk = ai.tracking || {};
         const roi = ai.roi || {};
+        const cnt = ai.counting || {};
         const pid = cam?.preset_id || ai.preset_id || "";
-        const isRoi = roi.enabled || pid === "conveyor_roi_assisted";
-        const build = isRoi ? "roi_test" : (mod.engine === "opencv_optical_flow" || pid === "conveyor_motion_assisted" ? "live" : "test");
+        const isRoi = Boolean(roi.enabled) || pid === "conveyor_roi_assisted";
+        const detMethod = (det.detection_method || (pid === "conveyor_motion_assisted" || mod.engine === "opencv_motion" || mod.engine === "opencv_optical_flow" ? "motion" : pid === "conveyor_hybrid_experimental" ? "hybrid" : "ai")).toLowerCase();
+        const build = isRoi ? "roi_test" : (detMethod === "motion" ? "live" : "test");
         return {
           type: "camera",
           camera_slot: slot,
           preset_id: pid,
           build,
           isRoi,
+          roi: { enabled: isRoi, mode: "rectangle", bounds: Array.isArray(roi.bounds) && roi.bounds.length === 4 ? roi.bounds : [0.15, 0.12, 0.85, 0.88] },
+          detection_method: detMethod,
+          model_id: mod.model_id || "",
+          confidence_threshold: Number(det.confidence_threshold ?? 0.18),
+          class_masking_enabled: det.class_masking_enabled !== false,
+          counting_direction: cnt.direction || "both",
           label: cam ? `${cam.label} (${pid || cam.purpose})` : slot,
-          desc: `<b>Camera Config (${esc(cam?.label || slot)}):</b> Uses model <span class="mono">${esc(mod.file_name || "auto")}</span>, tracker <b>${esc(trk.tracker_id || "hungarian_velocity")}</b>, confidence ${Number(det.confidence_threshold ?? 0.25).toFixed(2)}.`,
+          desc: `<b>Camera Config (${esc(cam?.label || slot)}):</b> Uses method <b>${esc(detMethod)}</b>, model <span class="mono">${esc(mod.file_name || "auto")}</span>, tracker <b>${esc(trk.tracker_id || "hungarian_velocity")}</b>, confidence ${Number(det.confidence_threshold ?? 0.25).toFixed(2)}.`,
         };
       }
       const pid = v.startsWith("preset:") ? v.slice(7) : v;
       const p = (deliveryPresetsMeta.presets || []).find(x => (x.preset_id || x.id) === pid);
       const cfg = p?.config || {};
-      const isRoi = pid === "conveyor_roi_assisted" || pid === "roi_test" || Boolean(cfg.roi?.enabled);
-      const build = isRoi ? "roi_test" : (pid === "conveyor_motion_assisted" || cfg.model?.engine === "opencv_optical_flow" ? "live" : "test");
+      const det = cfg.detection || {};
+      const mod = cfg.model || {};
+      const roi = cfg.roi || {};
+      const cnt = cfg.counting || {};
+      const isRoi = pid === "conveyor_roi_assisted" || pid === "roi_test" || Boolean(roi.enabled);
+      const detMethod = (det.detection_method || (pid === "conveyor_motion_assisted" || mod.engine === "opencv_motion" || mod.engine === "opencv_optical_flow" ? "motion" : pid === "conveyor_hybrid_experimental" ? "hybrid" : "ai")).toLowerCase();
+      const build = isRoi ? "roi_test" : (detMethod === "motion" ? "live" : "test");
       return {
         type: "preset",
         camera_slot: "",
         preset_id: pid,
         build,
         isRoi,
+        roi: { enabled: isRoi, mode: "rectangle", bounds: Array.isArray(roi.bounds) && roi.bounds.length === 4 ? roi.bounds : [0.15, 0.12, 0.85, 0.88] },
+        detection_method: detMethod,
+        model_id: mod.model_id || "",
+        confidence_threshold: Number(det.confidence_threshold ?? (detMethod === "hybrid" ? 0.12 : 0.18)),
+        class_masking_enabled: det.class_masking_enabled !== false,
+        counting_direction: cnt.direction || "both",
         label: p?.name || pid,
         desc: p?.description
           ? `<b>${esc(p.name)}:</b> ${esc(p.description)}`
           : (isRoi
-            ? "<b>Conveyor Belt — ROI Assisted:</b> 2D Region-of-Interest Zone Gate with multi-instance separation and exit boundary trigger."
-            : (build === "live"
-              ? "<b>Conveyor Belt — Motion Assisted:</b> Motion & contour detection paired with visual look grouping."
+            ? "<b>Conveyor Belt — ROI Assisted:</b> 2D Region-of-Interest Zone Gate with multi-instance separation and crossing line."
+            : (detMethod === "motion"
+              ? "<b>Conveyor Belt — Motion Assisted:</b> MOG2 + Lab + Optical Flow belt motion detector."
               : "<b>Conveyor Belt — Standard:</b> Neural detection, velocity tracking, and directional line-crossing counter.")),
       };
     };
 
-    // Populate dynamic presets & camera configs for video processing
-    api("/api/deliveries/presets").then((res) => {
-      if (!res || (!res.presets && !res.cameras) || !presetSelect) return;
-      deliveryPresetsMeta = { presets: res.presets || [], cameras: res.cameras || [] };
-      const prevVal = presetSelect.value;
-      const camOpts = (deliveryPresetsMeta.cameras || [])
-        .filter(c => c.purpose !== "face_recognition")
-        .map(c => `<option value="camera:${esc(c.slot)}">Camera Config: ${esc(c.label)} (${esc(c.preset_id || c.purpose || "auto")})</option>`).join("");
-      const presetOpts = (deliveryPresetsMeta.presets || [])
-        .filter(p => p.purpose !== "face_recognition")
-        .map(p => `<option value="preset:${esc(p.preset_id || p.id)}">${esc(p.name || p.preset_id)}</option>`).join("");
-      presetSelect.innerHTML = `
-          ${presetOpts ? `<optgroup label="AI Presets / Loadouts">${presetOpts}</optgroup>` : ""}
-          ${camOpts ? `<optgroup label="Saved Camera Configurations">${camOpts}</optgroup>` : ""}
-        `;
-      if (prevVal && presetSelect.querySelector(`option[value="${CSS.escape(prevVal)}"]`)) {
-        presetSelect.value = prevVal;
+    const syncControlsFromPresetMeta = (meta) => {
+      if (!meta) return;
+      if (methodSelect) methodSelect.value = "";
+      if (modelSelect) {
+        modelSelect.value = "";
+        modelSelect.disabled = (meta.detection_method === "motion");
       }
-      const meta = resolvePresetChoice(presetSelect.value);
-      if (buildDesc) buildDesc.innerHTML = meta.desc;
+      if (confSlider && confBadge) {
+        const cVal = Number(meta.confidence_threshold ?? 0.15).toFixed(2);
+        confSlider.value = cVal;
+        confBadge.textContent = cVal;
+      }
+      if (maskCheck) maskCheck.checked = meta.class_masking_enabled !== false;
+      if (dirSelect) dirSelect.value = meta.counting_direction || "both";
+      if (meta.roi) {
+        currentVideoRoi = { enabled: Boolean(meta.roi.enabled), mode: "rectangle", bounds: [...(meta.roi.bounds || [0.15, 0.12, 0.85, 0.88])] };
+      } else {
+        currentVideoRoi.enabled = Boolean(meta.isRoi);
+      }
+      updateRoiBadgeUI();
+    };
+
+    if (confSlider && confBadge) {
+      confSlider.oninput = () => {
+        confBadge.textContent = Number(confSlider.value).toFixed(2);
+      };
+    }
+    if (methodSelect) {
+      methodSelect.onchange = () => {
+        const eff = methodSelect.value || resolvePresetChoice(presetSelect?.value).detection_method;
+        if (modelSelect) modelSelect.disabled = (eff === "motion");
+      };
+    }
+    if (roiToggle) {
+      roiToggle.onchange = () => {
+        currentVideoRoi.enabled = Boolean(roiToggle.checked);
+        updateRoiBadgeUI();
+        const mount = $("#videoLineEditorMount", body);
+        const img = $("img", mount);
+        if (img && img.src) mountVideoLineEditor(img.src);
+      };
+    }
+
+    // Populate dynamic presets, models & camera configs for video processing
+    api("/api/deliveries/presets").then((res) => {
+      if (!res || (!res.presets && !res.cameras)) return;
+      deliveryPresetsMeta = { presets: res.presets || [], cameras: res.cameras || [], models: res.models || [] };
+      if (modelSelect && Array.isArray(res.models)) {
+        const prevM = modelSelect.value;
+        modelSelect.innerHTML = `<option value="">Auto (Preset Default)</option>` + res.models.map(m =>
+          `<option value="${esc(m.model_id)}">${esc(m.display_name || m.file_name)} (${(m.classes || []).length || m.class_count || "?"} cls)</option>`
+        ).join("");
+        if (prevM) modelSelect.value = prevM;
+      }
+      if (presetSelect) {
+        const prevVal = presetSelect.value;
+        const camOpts = (deliveryPresetsMeta.cameras || [])
+          .filter(c => c.purpose !== "face_recognition")
+          .map(c => `<option value="camera:${esc(c.slot)}">Camera Config: ${esc(c.label)} (${esc(c.preset_id || c.purpose || "auto")})</option>`).join("");
+        const presetOpts = (deliveryPresetsMeta.presets || [])
+          .filter(p => p.purpose !== "face_recognition")
+          .map(p => `<option value="preset:${esc(p.preset_id || p.id)}">${esc(p.name || p.preset_id)}</option>`).join("");
+        presetSelect.innerHTML = `
+            ${presetOpts ? `<optgroup label="AI Presets / Loadouts">${presetOpts}</optgroup>` : ""}
+            ${camOpts ? `<optgroup label="Saved Camera Configurations">${camOpts}</optgroup>` : ""}
+          `;
+        if (prevVal && presetSelect.querySelector(`option[value="${CSS.escape(prevVal)}"]`)) {
+          presetSelect.value = prevVal;
+        }
+        const meta = resolvePresetChoice(presetSelect.value);
+        if (buildDesc) buildDesc.innerHTML = meta.desc;
+        syncControlsFromPresetMeta(meta);
+      }
     }).catch(() => { });
 
     function syncVideoLineOptions(choiceOrBuild) {
@@ -6037,46 +6217,27 @@ PAGES.items = async (el) => {
         ? (choiceOrBuild === "roi_test" || choiceOrBuild.includes("roi_assisted"))
         : Boolean(choiceOrBuild?.isRoi);
 
-      if (isRoi) {
-        if (fieldLabel) fieldLabel.textContent = "Region of Interest (ROI Zone Gate):";
-        if (fieldSub) fieldSub.innerHTML = "<b>Interactive ROI:</b> Position the 2D rectangular tracking area and exit trigger directly on the video below!";
-        if (headerTitle) headerTitle.textContent = "Configure 2D Region of Interest (ROI Zone Gate) on Video";
-        if (headerSub) headerSub.textContent = "Click 2 opposite corners on the video to define the tracking rectangular area and exit trigger";
-        if (headerBadge) headerBadge.textContent = "Click 2 corners for ROI Box";
+      if (fieldLabel) fieldLabel.textContent = "Virtual Counting Line:";
+      if (fieldSub) fieldSub.innerHTML = "<b>Interactive Studio:</b> Switch between <b>Counting Line</b> and <b>Detection ROI Box</b> below without overwriting one another!";
+      if (headerTitle) headerTitle.textContent = isRoi ? "Configure Detection ROI & Counting Line on Video" : "Configure Counting Line & Optional ROI on Video";
+      if (headerSub) headerSub.textContent = "Draw the counting line across conveyor flow and optionally enable/resize the Detection ROI box";
+      if (headerBadge) headerBadge.textContent = "Independent ROI + Line";
 
-        if (lineSelect) {
-          lineSelect.innerHTML = `
-            <option value="0.15,0.12,0.85,0.88" selected>Conveyor Belt Main Zone (0.15, 0.12 → 0.85, 0.88) [Bags & Sacks]</option>
-            <option value="0.15,0.25,0.85,0.85">Center Conveyor Belt (0.15, 0.25 → 0.85, 0.85)</option>
-            <option value="0.10,0.10,0.90,0.90">Full Frame Belt (0.10, 0.10 → 0.90, 0.90)</option>
-            <option value="0.29,0.29,0.61,0.58">High-Speed Ramp ROI (0.29, 0.29 → 0.61, 0.58) [Pouch Conveyor]</option>
-            <option value="custom" id="videoLineCustomOpt" style="display:none">Custom ROI Rectangle</option>
-          `;
-        }
-
-        currentVideoLine = { p1: [0.15, 0.12], p2: [0.85, 0.88], mode: "roi", flip: false };
-        if (coordBadge) coordBadge.textContent = "ROI: [0.15, 0.12] → [0.85, 0.88]";
-      } else {
-        if (fieldLabel) fieldLabel.textContent = "Virtual Counting Line:";
-        if (fieldSub) fieldSub.innerHTML = "<b>Interactive:</b> Once a video is chosen, you can configure the counting line directly on the video below!";
-        if (headerTitle) headerTitle.textContent = "Configure Counting Line on Video";
-        if (headerSub) headerSub.textContent = "Click two points on the video to position the line across the conveyor belt";
-        if (headerBadge) headerBadge.textContent = "Click 2 points to draw";
-
-        if (lineSelect) {
-          lineSelect.innerHTML = `
-            <option value="0.15,0.55,0.85,0.55" selected>Conveyor Center Crossing Line (0.15, 0.55 → 0.85, 0.55) [Across Vertical Belt]</option>
-            <option value="0.5,0.0,0.5,1.0">Default Center Vertical Line (0.50, 0.00 → 0.50, 1.00) [For Left ↔ Right Conveyors]</option>
-            <option value="0.0,0.55,1.0,0.55">Full Horizontal Middle Line (0.00, 0.55 → 1.00, 0.55)</option>
-            <option value="0.29,0.55,0.61,0.55">High-Speed Incline Ramp (0.29, 0.55 → 0.61, 0.55) [Ramp Crossing]</option>
-            <option value="0.25,0.70,0.75,0.65">Angled Conveyor Belt Line (0.25, 0.70 → 0.75, 0.65) [Centered on Ramp]</option>
-            <option value="custom" id="videoLineCustomOpt" style="display:none">Custom Drawn Line</option>
-            ${belts.map(b => `<option value="${esc(b.line?.p1 ? `${b.line.p1[0]},${b.line.p1[1]},${b.line.p2[0]},${b.line.p2[1]}` : '0.15,0.55,0.85,0.55')}">${esc(b.label)} Belt Camera Line</option>`).join("")}
-          `;
-        }
-
-        currentVideoLine = { p1: [0.15, 0.55], p2: [0.85, 0.55], mode: "line", flip: false };
-        if (coordBadge) coordBadge.textContent = "0.15, 0.55 → 0.85, 0.55";
+      if (lineSelect && !lineSelect.options.length) {
+        lineSelect.innerHTML = `
+          <option value="0.5,0.0,0.5,1.0" selected>Default Center Vertical Line (0.50, 0.00 → 0.50, 1.00) [For Left ↔ Right Conveyors]</option>
+          <option value="0.15,0.55,0.85,0.55">Conveyor Center Horizontal Line (0.15, 0.55 → 0.85, 0.55) [For Top ↔ Bottom]</option>
+          <option value="0.29,0.55,0.61,0.55">High-Speed Incline Ramp (0.29, 0.55 → 0.61, 0.55) [Ramp Crossing]</option>
+          <option value="0.25,0.70,0.75,0.65">Angled Conveyor Belt Line (0.25, 0.70 → 0.75, 0.65) [Centered on Ramp]</option>
+          <option value="custom" id="videoLineCustomOpt" style="display:none">Custom Drawn Line</option>
+          ${belts.map(b => `<option value="${esc(b.line?.p1 ? `${b.line.p1[0]},${b.line.p1[1]},${b.line.p2[0]},${b.line.p2[1]}` : '0.5,0.0,0.5,1.0')}">${esc(b.label)} Belt Camera Line</option>`).join("")}
+        `;
+      }
+      if (currentVideoLine) currentVideoLine.mode = "line";
+      if (coordBadge && currentVideoLine?.p1 && currentVideoLine?.p2) {
+        const p1s = currentVideoLine.p1.map(v => Number(v).toFixed(2)).join(", ");
+        const p2s = currentVideoLine.p2.map(v => Number(v).toFixed(2)).join(", ");
+        coordBadge.textContent = `${p1s} → ${p2s}`;
       }
     }
 
@@ -6088,33 +6249,30 @@ PAGES.items = async (el) => {
       if (!wrap || !mount) return;
       wrap.style.display = "block";
 
-      const isRoi = resolvePresetChoice(presetSelect?.value).isRoi;
       const showDirections = Boolean($("#videoShowDirectionCheck", body)?.checked);
-      if (isRoi) {
-        if (!currentVideoLine || currentVideoLine.mode !== "roi") {
-          currentVideoLine = { p1: [0.15, 0.12], p2: [0.85, 0.88], mode: "roi", flip: false, showDirection: showDirections };
-        } else {
-          currentVideoLine.showDirection = showDirections;
-        }
+      if (!currentVideoLine || currentVideoLine.mode === "roi") {
+        const selVal = lineSelect?.value && lineSelect.value !== "custom" ? lineSelect.value.split(",").map(Number) : [0.5, 0.0, 0.5, 1.0];
+        const coords = selVal.length === 4 ? selVal : [0.5, 0.0, 0.5, 1.0];
+        currentVideoLine = { p1: [coords[0], coords[1]], p2: [coords[2], coords[3]], mode: "line", flip: false, showDirection: showDirections };
       } else {
-        if (!currentVideoLine || currentVideoLine.mode === "roi") {
-          currentVideoLine = { p1: [0.15, 0.55], p2: [0.85, 0.55], mode: "line", flip: false, showDirection: showDirections };
-        } else {
-          currentVideoLine.showDirection = showDirections;
-        }
+        currentVideoLine.showDirection = showDirections;
       }
 
-      videoLineEditorInstance = lineEditor(mount, imageSrc, currentVideoLine, (newLine) => {
+      videoLineEditorInstance = lineEditor(mount, imageSrc, currentVideoLine, (newLine, newRoi) => {
+        if (newRoi) {
+          currentVideoRoi = {
+            enabled: Boolean(newRoi.enabled),
+            mode: "rectangle",
+            bounds: Array.isArray(newRoi.bounds) && newRoi.bounds.length === 4 ? newRoi.bounds : currentVideoRoi.bounds,
+          };
+          updateRoiBadgeUI();
+        }
         if (!newLine) return;
-        currentVideoLine = newLine;
-        const p1s = newLine.p1.map(v => v.toFixed(2)).join(", ");
-        const p2s = newLine.p2.map(v => v.toFixed(2)).join(", ");
+        currentVideoLine = { ...newLine, mode: "line" };
+        const p1s = newLine.p1.map(v => Number(v).toFixed(2)).join(", ");
+        const p2s = newLine.p2.map(v => Number(v).toFixed(2)).join(", ");
         if (badge) {
-          if (newLine.mode === "roi" || isRoi) {
-            badge.textContent = `ROI: [${Math.min(newLine.p1[0], newLine.p2[0]).toFixed(2)}, ${Math.min(newLine.p1[1], newLine.p2[1]).toFixed(2)}] → [${Math.max(newLine.p1[0], newLine.p2[0]).toFixed(2)}, ${Math.max(newLine.p1[1], newLine.p2[1]).toFixed(2)}]${newLine.flip ? ' (Exit Up)' : ''}`;
-          } else {
-            badge.textContent = `${p1s} → ${p2s}${newLine.flip ? ' (Flip)' : ''}`;
-          }
+          badge.textContent = `${p1s} → ${p2s}${newLine.flip ? ' (Flip)' : ''}`;
         }
 
         const valStr = `${newLine.p1[0]},${newLine.p1[1]},${newLine.p2[0]},${newLine.p2[1]}`;
@@ -6130,11 +6288,16 @@ PAGES.items = async (el) => {
           if (!matched && customOpt) {
             customOpt.style.display = "block";
             customOpt.value = valStr;
-            customOpt.textContent = (isRoi || newLine.mode === "roi") ? `Custom ROI Zone (${p1s} → ${p2s})` : `Custom Drawn Line (${p1s} → ${p2s})`;
+            customOpt.textContent = `Custom Drawn Line (${p1s} → ${p2s})`;
             lineSelect.value = valStr;
           }
         }
-      }, { mode: isRoi ? "roi" : "line" });
+      }, {
+        independentRoi: true,
+        showDirection: showDirections,
+        mode: currentVideoRoi.enabled ? "roi" : "line",
+        roi: currentVideoRoi,
+      });
     }
 
     function findProcessedInfo(videoName) {
@@ -6456,20 +6619,15 @@ PAGES.items = async (el) => {
         if (!val || val === "custom") return;
         const parts = val.split(",").map(v => parseFloat(v.trim()));
         if (parts.length === 4) {
-          const isRoi = resolvePresetChoice(presetSelect?.value).isRoi;
           currentVideoLine = {
             p1: [parts[0], parts[1]],
             p2: [parts[2], parts[3]],
             flip: currentVideoLine?.flip || false,
-            mode: isRoi ? "roi" : "line"
+            mode: "line"
           };
           const badge = $("#videoLineCoordBadge", body);
           if (badge) {
-            if (isRoi) {
-              badge.textContent = `ROI: [${Math.min(parts[0], parts[2]).toFixed(2)}, ${Math.min(parts[1], parts[3]).toFixed(2)}] → [${Math.max(parts[0], parts[2]).toFixed(2)}, ${Math.max(parts[1], parts[3]).toFixed(2)}]${currentVideoLine.flip ? ' (Exit Up)' : ''}`;
-            } else {
-              badge.textContent = `${parts[0].toFixed(2)}, ${parts[1].toFixed(2)} → ${parts[2].toFixed(2)}, ${parts[3].toFixed(2)}${currentVideoLine.flip ? ' (Flip)' : ''}`;
-            }
+            badge.textContent = `${parts[0].toFixed(2)}, ${parts[1].toFixed(2)} → ${parts[2].toFixed(2)}, ${parts[3].toFixed(2)}${currentVideoLine.flip ? ' (Flip)' : ''}`;
           }
           const mount = $("#videoLineEditorMount", body);
           const img = $("img", mount);
@@ -6497,6 +6655,7 @@ PAGES.items = async (el) => {
     if (presetSelect && buildDesc) {
       presetSelect.onchange = () => {
         const meta = resolvePresetChoice(presetSelect.value);
+        syncControlsFromPresetMeta(meta);
         syncVideoLineOptions(meta);
         buildDesc.innerHTML = meta.desc;
 
@@ -6518,10 +6677,18 @@ PAGES.items = async (el) => {
           lineStr = `${currentVideoLine.p1[0]},${currentVideoLine.p1[1]},${currentVideoLine.p2[0]},${currentVideoLine.p2[1]}`;
         } else if (lineSelect && lineSelect.value && lineSelect.value !== "custom") {
           lineStr = lineSelect.value;
-        } else if (meta.isRoi) {
-          lineStr = "0.15,0.12,0.85,0.88";
         }
         const flipVal = currentVideoLine?.flip ? "1" : "0";
+        const detMethodVal = methodSelect?.value || "";
+        const modelIdVal = modelSelect?.value || "";
+        const confVal = confSlider ? parseFloat(confSlider.value) : null;
+        const maskVal = maskCheck ? maskCheck.checked : null;
+        const dirVal = dirSelect?.value || "both";
+        const activeRoiState = videoLineEditorInstance?.roiValue ? videoLineEditorInstance.roiValue() : currentVideoRoi;
+        const roiEnabledVal = Boolean(activeRoiState?.enabled);
+        const roiStr = (roiEnabledVal && Array.isArray(activeRoiState.bounds) && activeRoiState.bounds.length === 4)
+          ? activeRoiState.bounds.join(",")
+          : "";
 
         if (!ref) {
           alert("Please enter a Delivery Reference Name.");
@@ -6557,7 +6724,25 @@ PAGES.items = async (el) => {
             if (progBar) progBar.style.width = "0%";
 
             const showDirVal = showDirCheck?.checked ? "1" : "0";
-            const url = `/api/deliveries/upload_video?filename=${encodeURIComponent(selectedVideoFile.name)}&ref=${encodeURIComponent(ref)}&build=${build}&preset_id=${encodeURIComponent(meta.preset_id || "")}&camera_slot=${encodeURIComponent(meta.camera_slot || "")}&line=${encodeURIComponent(lineStr)}&flip=${flipVal}&show_directions=${showDirVal}&auto_start=1`;
+            const params = new URLSearchParams({
+              filename: selectedVideoFile.name,
+              ref,
+              build,
+              preset_id: meta.preset_id || "",
+              camera_slot: meta.camera_slot || "",
+              line: lineStr,
+              flip: flipVal,
+              show_directions: showDirVal,
+              counting_direction: dirVal,
+              roi_enabled: roiEnabledVal ? "1" : "0",
+              auto_start: "1",
+            });
+            if (roiStr) params.set("roi", roiStr);
+            if (detMethodVal) params.set("detection_method", detMethodVal);
+            if (modelIdVal) params.set("model_id", modelIdVal);
+            if (confVal !== null && !Number.isNaN(confVal)) params.set("confidence_threshold", String(confVal));
+            if (maskVal !== null) params.set("class_masking_enabled", maskVal ? "1" : "0");
+            const url = `/api/deliveries/upload_video?${params.toString()}`;
 
             const uploadRes = await new Promise((resolve, reject) => {
               const xhr = new XMLHttpRequest();
@@ -6588,16 +6773,25 @@ PAGES.items = async (el) => {
             activeVideoJob = uploadRes.job;
           } else {
             if (progTitle) progTitle.textContent = "Initializing video processing...";
-            const startRes = await api("/api/deliveries/process_video", {
+            const bodyPayload = {
               video_path: prevPath,
-              ref: ref,
-              build: build,
+              ref,
+              build,
               preset_id: meta.preset_id || "",
               camera_slot: meta.camera_slot || "",
               line: lineStr,
               flip: flipVal === "1",
-              show_directions: Boolean(showDirCheck?.checked)
-            });
+              show_directions: Boolean(showDirCheck?.checked),
+              counting_direction: dirVal,
+              roi_enabled: roiEnabledVal,
+            };
+            if (roiStr) bodyPayload.roi = roiStr;
+            if (detMethodVal) bodyPayload.detection_method = detMethodVal;
+            if (modelIdVal) bodyPayload.model_id = modelIdVal;
+            if (confVal !== null && !Number.isNaN(confVal)) bodyPayload.confidence_threshold = confVal;
+            if (maskVal !== null) bodyPayload.class_masking_enabled = maskVal;
+
+            const startRes = await api("/api/deliveries/process_video", bodyPayload);
             if (!startRes.ok || !startRes.job) {
               throw new Error(startRes.error || "Failed to start processing");
             }
@@ -7764,6 +7958,22 @@ PAGES.test = async (el) => {
                     <h2>${icon("sliders")} 3. Detection Thresholds & Classes</h2>
                   </div>
                   <div class="card-body stack" style="gap:16px">
+                    <!-- Detection Method & Class Masking -->
+                    <div style="display:grid;grid-template-columns:1fr auto;gap:12px;align-items:end">
+                      <label class="stack gap-xs" style="margin:0">
+                        <span class="small bold">Detection Method:</span>
+                        <select id="cfgDetectionMethod" class="input sm">
+                          <option value="ai" ${(det.detection_method || "ai") === "ai" ? "selected" : ""}>AI Model (ONNX Neural)</option>
+                          <option value="motion" ${det.detection_method === "motion" ? "selected" : ""}>Motion Assisted (MOG2 + Lab + Flow)</option>
+                          <option value="hybrid" ${det.detection_method === "hybrid" ? "selected" : ""}>Hybrid (AI + Motion, Experimental)</option>
+                        </select>
+                      </label>
+                      <label class="row gap-xs" style="cursor:pointer;padding-bottom:6px">
+                        <input type="checkbox" id="cfgClassMaskCheck" ${det.class_masking_enabled !== false ? "checked" : ""}>
+                        <span class="small bold">Class Masking</span>
+                      </label>
+                    </div>
+
                     <!-- Object-Only Mode Toggle -->
                     <div>
                       <span class="small bold">Virtual Line Counting Target:</span>
@@ -7786,9 +7996,9 @@ PAGES.test = async (el) => {
                         <span class="right"></span>
                         <span id="cfgConfBadge" class="badge brand" style="font-size:13px">${Math.round((det.confidence_floor || 0.25) * 100)}%</span>
                       </div>
-                      <input type="range" id="cfgConfSlider" min="10" max="90" step="5" value="${Math.round((det.confidence_floor || 0.25) * 100)}" style="width:100%;margin-top:8px">
+                      <input type="range" id="cfgConfSlider" min="5" max="90" step="1" value="${Math.round((det.confidence_floor || 0.25) * 100)}" style="width:100%;margin-top:8px">
                       <div class="row small muted">
-                        <span>10% (Sensitive)</span>
+                        <span>5% (Ultra-Sensitive)</span>
                         <span class="right"></span>
                         <span>90% (Strict)</span>
                       </div>
@@ -7922,6 +8132,8 @@ PAGES.test = async (el) => {
         const selFile = $("#cfgModelSelect", container).value;
         const mMeta = models.find(m => m.filename === selFile) || {};
         const arch = mMeta.architecture || (selFile.toLowerCase().includes("world") ? "yolov8_world" : selFile.toLowerCase().includes("yolo") && !selFile.toLowerCase().includes("yolox") ? "yolov8" : "yolox");
+        const detMethod = $("#cfgDetectionMethod", container)?.value || "ai";
+        const classMask = $("#cfgClassMaskCheck", container)?.checked !== false;
         return {
           model: {
             selected_file: selFile,
@@ -7930,6 +8142,8 @@ PAGES.test = async (el) => {
           },
           detection: {
             target_mode: activeTargetMode,
+            detection_method: detMethod,
+            class_masking_enabled: classMask,
             input_size: activeRes,
             confidence_floor: parseFloat($("#cfgConfSlider", container).value) / 100.0,
             nms_threshold: parseFloat($("#cfgNmsSlider", container).value) / 100.0,
@@ -7945,7 +8159,7 @@ PAGES.test = async (el) => {
             max_age_seconds: parseFloat($("#cfgTrackAge", container).value),
           },
           motion: {
-            enabled: $("#cfgMotionEnabled", container).checked,
+            enabled: detMethod === "hybrid" || $("#cfgMotionEnabled", container).checked,
           },
           crossing: cfg.crossing || { min_hits: 3, min_side_dwell: 2, min_displacement: 35.0 },
         };
@@ -9143,14 +9357,16 @@ PAGES.benchmark = async (el) => {
               <span class="sub small text-muted">1-Click Auto Configuration</span>
             </label>
             <div id="benchmarkPresets" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
-              <button type="button" class="btn sm on" data-preset="sacks" title="Optimized for conveyor belt sacks and flour bags">🏭 Conveyor Sacks (Recommended)</button>
+              <button type="button" class="btn sm on" data-preset="industrial_sacks" title="Industrial YOLO-World v2 trained on jute, woven, cement, rice sacks & cartons">🏭 Industrial Sacks (YOLO-World)</button>
+              <button type="button" class="btn sm ghost" data-preset="motion_bags" title="Non-neural MOG2 + Lab + Optical Flow for matte jute & glossy rice sacks">🌊 Motion Assisted (MOG2+Lab+Flow)</button>
+              <button type="button" class="btn sm ghost" data-preset="hybrid_experimental" title="Experimental Neural AI + Motion Promotion inside ROI">⚡ Hybrid (AI+Motion Exp.)</button>
+              <button type="button" class="btn sm ghost" data-preset="sacks" title="Legacy Logistics YOLO-World boxes preset">📦 Logistics Boxes</button>
               <button type="button" class="btn sm ghost" data-preset="dim" title="High sensitivity for dark/night factory lighting">🌙 Low-Light / Night Shift</button>
-              <button type="button" class="btn sm ghost" data-preset="cartons" title="Standard confidence for shipping cartons">📦 Rigid Boxes & Cartons</button>
               <button type="button" class="btn sm ghost" data-preset="fast" title="ByteTrack association for fast conveyors & occlusions">⚡ Fast Conveyor (ByteTrack)</button>
               <button type="button" class="btn sm ghost" data-preset="coco" title="Standard YOLOX for general objects">🔍 General COCO Objects</button>
             </div>
             <div id="presetDescription" style="font-size:12.5px;color:var(--ink);margin-top:8px;padding:8px 12px;background:rgba(56,189,248,0.08);border-left:3px solid #38bdf8;border-radius:4px;line-height:1.4">
-              ✨ <b>Conveyor Sacks & Bags:</b> Calibrated for conveyor bags, flour sacks, and packages. Uses YOLOv8-World Logistics with 0.18 confidence floor and 60% containment suppression to prevent false logo/text boxes.
+              ✨ <b>Industrial Sacks (YOLO-World v2):</b> Tuned for industrial jute, woven, rice &amp; cement sacks plus parcels with 0.10 confidence floor, class masking, and 60% containment filtering.
             </div>
           </div>
 
@@ -9167,8 +9383,16 @@ PAGES.benchmark = async (el) => {
             <div id="videoMetaText" class="sub small text-muted" style="margin-top:4px"></div>
           </div>
 
-          <!-- Model & Tracker Dropdowns -->
-          <div class="grid" style="grid-template-columns: 1fr 1fr; gap: 12px;">
+          <!-- Method, Model & Tracker Dropdowns -->
+          <div class="grid" style="grid-template-columns: 0.9fr 1.2fr 1fr; gap: 12px;">
+            <div>
+              <label class="form-label">Detection Method</label>
+              <select class="input" id="selBenchmarkMethod" style="width:100%">
+                <option value="ai" selected>AI Model (Neural)</option>
+                <option value="motion">Motion Assisted (MOG2+Lab+Flow)</option>
+                <option value="hybrid">Hybrid (AI + Motion Exp.)</option>
+              </select>
+            </div>
             <div>
               <label class="form-label">Object Detector Model</label>
               <select class="input" id="selBenchmarkModel" style="width:100%"></select>
@@ -9183,11 +9407,11 @@ PAGES.benchmark = async (el) => {
           <div>
             <div style="display:flex;justify-content:space-between;align-items:center">
               <label class="form-label" style="margin:0">Confidence Threshold</label>
-              <span class="font-mono" id="lblConfidence" style="font-size:14px;font-weight:700;color:var(--brand)">0.18</span>
+              <span class="font-mono" id="lblConfidence" style="font-size:14px;font-weight:700;color:var(--brand)">0.10</span>
             </div>
-            <input type="range" class="slider" id="rngConfidence" min="0.10" max="0.80" step="0.01" value="0.18" style="width:100%;margin-top:6px">
+            <input type="range" class="slider" id="rngConfidence" min="0.05" max="0.80" step="0.01" value="0.10" style="width:100%;margin-top:6px">
             <div class="sub small text-muted" style="display:flex;justify-content:space-between;margin-top:2px">
-              <span>0.10 (High sensitivity)</span>
+              <span>0.05 (Ultra-sensitive)</span>
               <span>0.25 (Default)</span>
               <span>0.80 (Strict)</span>
             </div>
@@ -9333,9 +9557,43 @@ PAGES.benchmark = async (el) => {
 
   // Presets Dictionary
   const PRESETS = {
+    industrial_sacks: {
+      name: "Industrial Sacks (YOLO-World)",
+      desc: "✨ <b>Industrial Sacks (YOLO-World v2):</b> Tuned for industrial jute, woven, rice &amp; cement sacks plus parcels with 0.10 confidence floor, class masking, and 60% containment filtering.",
+      detectionMethod: "ai",
+      model: "yolov8s_world_industrial",
+      tracker: "hungarian_velocity",
+      conf: 0.10,
+      containment: true,
+      stationary: true,
+      classMask: true
+    },
+    motion_bags: {
+      name: "Motion Assisted (MOG2+Lab+Flow)",
+      desc: "🌊 <b>Conveyor Motion Detector (MOG2 + Lab + Optical Flow):</b> Non-neural foreground belt motion detection for unfamiliar brown jute or glossy rice bags with empty-belt &amp; lighting safeguards.",
+      detectionMethod: "motion",
+      model: "conveyor_motion_assisted",
+      tracker: "hungarian_velocity",
+      conf: 0.25,
+      containment: true,
+      stationary: true,
+      classMask: false
+    },
+    hybrid_experimental: {
+      name: "Hybrid (AI+Motion Exp.)",
+      desc: "⚡ <b>Hybrid (AI + Motion, Experimental):</b> Combines Industrial YOLO-World labels with MOG2+Lab+Flow unlabelled motion promotion inside ROI and worker-exclusion guards.",
+      detectionMethod: "hybrid",
+      model: "yolov8s_world_industrial",
+      tracker: "hungarian_velocity",
+      conf: 0.12,
+      containment: true,
+      stationary: true,
+      classMask: true
+    },
     sacks: {
-      name: "Conveyor Sacks & Bags",
-      desc: "✨ <b>Conveyor Sacks & Bags:</b> Calibrated for conveyor bags, flour sacks, and packages. Uses YOLOv8-World Logistics with 0.18 confidence floor and 60% containment suppression to prevent false logo/text boxes.",
+      name: "Logistics Boxes",
+      desc: "✨ <b>Logistics Boxes:</b> Calibrated for conveyor bags and cartons using YOLOv8-World Logistics with 0.18 confidence floor and 60% containment suppression.",
+      detectionMethod: "ai",
       model: "yolov8s_world_logistics",
       tracker: "hungarian_velocity",
       conf: 0.18,
@@ -9345,17 +9603,19 @@ PAGES.benchmark = async (el) => {
     },
     dim: {
       name: "Low-Light / Night Shift",
-      desc: "✨ <b>Low-Light / Night Shift:</b> High-sensitivity 0.15 threshold for factory night shifts or shadowed conveyor sections, paired with velocity tracking to catch underexposed bags.",
-      model: "yolov8s_world_logistics",
+      desc: "✨ <b>Low-Light / Night Shift:</b> High-sensitivity 0.12 threshold for factory night shifts or shadowed conveyor sections, paired with velocity tracking.",
+      detectionMethod: "ai",
+      model: "yolov8s_world_industrial",
       tracker: "hungarian_velocity",
-      conf: 0.15,
+      conf: 0.12,
       containment: true,
       stationary: true,
-      classMask: false
+      classMask: true
     },
     cartons: {
       name: "Rigid Boxes & Cartons",
       desc: "✨ <b>Rigid Boxes & Cartons:</b> 0.25 confidence floor with strict containment filtering for cardboard boxes, parcels, and uniform rectangular packaging.",
+      detectionMethod: "ai",
       model: "yolov8s_world_logistics",
       tracker: "hungarian_velocity",
       conf: 0.25,
@@ -9366,16 +9626,18 @@ PAGES.benchmark = async (el) => {
     fast: {
       name: "Fast Conveyor (ByteTrack)",
       desc: "✨ <b>Fast Conveyor (ByteTrack):</b> Uses 2-stage ByteTrack association to maintain track continuity across high-speed belts, severe motion blur, and dense sequential occlusions.",
-      model: "yolov8s_world_logistics",
+      detectionMethod: "ai",
+      model: "yolov8s_world_industrial",
       tracker: "bytetrack",
-      conf: 0.18,
+      conf: 0.12,
       containment: true,
       stationary: true,
-      classMask: false
+      classMask: true
     },
     coco: {
       name: "General COCO Objects",
       desc: "✨ <b>General COCO Objects:</b> Standard general object detection with YOLOX-S (people, suitcases, backpacks) for non-logistics environments.",
+      detectionMethod: "ai",
       model: "yolox_s_coco",
       tracker: "centroid_proximity",
       conf: 0.30,
@@ -9386,7 +9648,7 @@ PAGES.benchmark = async (el) => {
   };
 
   let cachedVideos = [];
-  let currentPreset = "sacks";
+  let currentPreset = "industrial_sacks";
 
   const applyPreset = (key) => {
     const p = PRESETS[key];
@@ -9401,8 +9663,17 @@ PAGES.benchmark = async (el) => {
     const descEl = $("#presetDescription", el);
     if (descEl) descEl.innerHTML = p.desc;
 
+    const selMethod = $("#selBenchmarkMethod", el);
+    if (selMethod) selMethod.value = p.detectionMethod || "ai";
+
     const selMod = $("#selBenchmarkModel", el);
-    if (selMod) selMod.value = p.model;
+    if (selMod) {
+      if (selMod.querySelector(`option[value="${CSS.escape(p.model)}"]`)) {
+        selMod.value = p.model;
+      } else if (selMod.options.length > 0) {
+        selMod.selectedIndex = 0;
+      }
+    }
 
     const selTrk = $("#selBenchmarkTracker", el);
     if (selTrk) selTrk.value = p.tracker;
@@ -9559,16 +9830,18 @@ PAGES.benchmark = async (el) => {
         selVid.value = selectVideoId;
       }
 
-      // Populate Model Select
+      // Populate Model Select (object detection models + built-in Conveyor Motion Detector)
       const selMod = $("#selBenchmarkModel", el);
-      selMod.innerHTML = models.map(m => `<option value="${m.model_id}">${m.display_name} (${m.capability})</option>`).join("");
+      const objModels = models.filter(m => m.capability === "object_detection");
+      selMod.innerHTML = objModels.map(m => `<option value="${esc(m.model_id)}">${esc(m.display_name)} (${esc(m.capability)})</option>`).join("")
+        + `<option value="conveyor_motion_assisted">Conveyor Motion Detector (MOG2 + Lab + Flow) (motion_analysis)</option>`;
 
       // Populate Tracker Select
       const selTrk = $("#selBenchmarkTracker", el);
       selTrk.innerHTML = trackers.map(t => `<option value="${t.tracker_id}">${t.display_name}</option>`).join("");
 
       // Apply initial preset
-      applyPreset("sacks");
+      applyPreset("industrial_sacks");
 
       // Auto update video metadata
       const activeVid = selectVideoId || (videos.length > 0 ? videos[0].video_id : null);
@@ -9777,6 +10050,7 @@ PAGES.benchmark = async (el) => {
   // Execute benchmark button
   $("#btnStartBenchmark", el).onclick = async () => {
     const videoId = $("#selBenchmarkVideo", el).value;
+    const detMethod = $("#selBenchmarkMethod", el)?.value || "ai";
     const modelId = $("#selBenchmarkModel", el).value;
     const trackerId = $("#selBenchmarkTracker", el).value;
     const conf = parseFloat($("#rngConfidence", el).value);
@@ -9794,7 +10068,7 @@ PAGES.benchmark = async (el) => {
       <div style="text-align:center;padding:30px 10px">
         <div class="spinner" style="margin:0 auto 16px"></div>
         <div style="font-weight:600;font-size:16px;color:var(--ink)">Executing Benchmark on Video...</div>
-        <div class="sub small" style="margin-top:6px">Model: <b>${modelId}</b> · Tracker: <b>${trackerId}</b> · Conf: <b>${conf.toFixed(2)}</b></div>
+        <div class="sub small" style="margin-top:6px">Method: <b>${esc(detMethod.toUpperCase())}</b> · Model: <b>${esc(modelId)}</b> · Tracker: <b>${esc(trackerId)}</b> · Conf: <b>${conf.toFixed(2)}</b></div>
         <div class="sub small text-muted" style="margin-top:4px">${maxF ? `Evaluating sampled ${maxF} frames (~30s)` : 'Evaluating full video sequence'}</div>
       </div>
     `;
@@ -9816,6 +10090,7 @@ PAGES.benchmark = async (el) => {
     try {
       const res = await api("/api/benchmark/run", {
         video_id: videoId,
+        detection_method: detMethod,
         model_id: modelId,
         tracker_id: trackerId,
         confidence_threshold: conf,

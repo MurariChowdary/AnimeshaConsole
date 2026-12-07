@@ -474,9 +474,12 @@ class VideoDeliveryProcessor:
         eff_method = (detection_method or "").strip().lower()
         if not eff_method:
             if resolved_cfg is not None:
+                cfg_det_m = (resolved_cfg.get("detection", {}).get("detection_method") or "").strip().lower()
                 mot_m = (resolved_cfg.get("motion", {}).get("mode") or "off").lower()
                 mod_m = (resolved_cfg.get("model", {}).get("model_id") or "").lower()
-                if mot_m == "bright_belt" or mod_m == "bright_belt_motion":
+                if cfg_det_m in ("ai", "motion", "hybrid"):
+                    eff_method = cfg_det_m
+                elif mot_m in ("bright_belt", "conveyor_motion") or mod_m in ("bright_belt_motion", "conveyor_motion_assisted"):
                     eff_method = "motion"
                 elif mot_m in ("hybrid", "mog2_assist"):
                     eff_method = "hybrid"

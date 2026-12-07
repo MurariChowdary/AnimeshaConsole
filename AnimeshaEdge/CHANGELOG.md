@@ -2,6 +2,15 @@
 
 All notable changes to the AnimeshaEdge industrial conveyor detection, tracking, counting, and model training pipeline are documented in this file.
 
+## [2026-12-07] — Phase 7: Video Upload, Test Mode & Benchmark Lab UI Diagnostics
+
+### Added & Updated
+- **API Catalog & Presets ([site_api.py](src/site_api.py), [test_config.py](src/test_config.py)):** Exposed verified `object_detection` models (including `yolov8s_world_industrial` and `yolov8m_world_industrial`) on `/api/deliveries/presets`, replaced legacy motion metadata on `/api/ai/catalog` with `conveyor_motion_assisted`, added `detection_method` + `class_masking_enabled` persistence to `TestConfigManager`, and recognized `Industrial Sacks` / `Custom Trained Sacks` in `discover_available_models()`.
+- **Deliveries Upload Controls & Stage Funnel ([web/app.js](src/web/app.js)):** Added Detection Method (`auto`/`ai`/`motion`/`hybrid`), AI Model Override, Confidence Floor (`0.05–0.70`), Class Masking, Counting Direction (`both`/`in_only`/`out_only`), independent ROI toggle/readout (`lineEditor` `{ independentRoi: true }`), live Pipeline Stage Funnel (`Decoded -> Proc -> Raw -> Accepted -> Tracks -> Counted`), and actionable `diagnostic_message` banner.
+- **Test Mode & Benchmark Lab Controls ([web/app.js](src/web/app.js)):** Added Detection Method selector, Class Masking toggle, and `5%` ultra-sensitive confidence floor in Test Mode; added Method selector (`ai`/`motion`/`hybrid`), `object_detection` + motion filtering, and Industrial/Motion/Hybrid Smart Presets in Benchmark Lab.
+
+---
+
 ## [2026-12-07] — Phase 6: Custom Sack Dataset, Training & ONNX Export Workflow
 
 ### Added

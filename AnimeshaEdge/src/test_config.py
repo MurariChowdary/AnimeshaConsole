@@ -28,10 +28,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "detection": {
         "target_mode": "objects_only",  # "objects_only" (Recommended) | "all_entities"
+        "detection_method": "ai",  # "ai" | "motion" | "hybrid"
         "input_size": 640,
         "confidence_floor": 0.18,
         "nms_threshold": 0.62,
         "frame_stride": 1,
+        "class_masking_enabled": True,
+        "conveyor_alias_fallback": True,
         "product_similarity_threshold": 0.78,
         "allowed_classes": [
             "box / package",
@@ -132,14 +135,18 @@ def discover_available_models(models_dir: Path | str | None = None) -> list[dict
             family = "MobileNet"
 
         dataset_type = "COCO Pretrained"
-        if "world" in name_lower or "boxes" in name_lower:
+        if "animesha_sacks" in name_lower or ("sack" in name_lower and "world" not in name_lower):
+            dataset_type = "Custom Trained Sacks"
+        elif "industrial" in name_lower:
+            dataset_type = "Industrial Sacks"
+        elif "world" in name_lower or "boxes" in name_lower:
             dataset_type = "Open-Vocab Boxes"
         elif "logistics" in name_lower or "package" in name_lower or "conveyor" in name_lower:
             dataset_type = "Logistics Fine-tuned"
 
         # Determine intended detection category / role
         is_face = any(k in name_lower for k in ["face", "yunet", "sface"])
-        is_obj = any(k in name_lower for k in ["object", "yolox", "yolo", "world", "boxes", "package", "logistics"])
+        is_obj = any(k in name_lower for k in ["object", "yolox", "yolo", "world", "boxes", "package", "logistics", "industrial", "sack", "custom"])
         is_person = any(k in name_lower for k in ["reid", "person_reid"])
         is_ocr = any(k in name_lower for k in ["text", "ocr", "crnn", "ppocr"])
 
