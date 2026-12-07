@@ -82,6 +82,8 @@ BASE_AI_CONFIG: Dict[str, Any] = {
     "detection": {
         "confidence_threshold": 0.25,
         "nms_iou_threshold": 0.45,
+        "class_masking_enabled": True,
+        "conveyor_alias_fallback": False,
         "target_classes": ["person", "suitcase", "backpack", "handbag", "bottle"],
         "exclude_people_from_counts": False,
         "min_object_area_pct": 0.25,
@@ -233,6 +235,8 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "detection": {
                 "confidence_threshold": 0.18,
                 "nms_iou_threshold": 0.45,
+                "class_masking_enabled": True,
+                "conveyor_alias_fallback": True,
                 "target_classes": [
                     "cardboard box", "flat cardboard box", "shipping carton",
                     "package", "paper gift bag", "plastic bag", "suitcase",
@@ -278,6 +282,8 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "detection": {
                 "confidence_threshold": 0.18,
                 "nms_iou_threshold": 0.45,
+                "class_masking_enabled": True,
+                "conveyor_alias_fallback": True,
                 "target_classes": [
                     "cardboard box", "flat cardboard box", "shipping carton",
                     "package", "paper gift bag", "plastic bag", "suitcase",
@@ -541,13 +547,24 @@ def validate_ai_config(
                         f"Choose an Object Detection or Face Detection model."
                     )
 
-            # Check target_classes subset against actual model vocabulary (when model has a class list)
+            # Check target_classes subset against actual model vocabulary (when masking & class list apply)
             actual_classes = [c.lower() for c in (meta.classes or [])]
-            if actual_classes:
-                requested = [str(c).strip().lower() for c in (cfg.get("detection", {}).get("target_classes") or []) if str(c).strip()]
+            det_sec = cfg.get("detection", {})
+            masking_on = bool(det_sec.get("class_masking_enabled", True))
+            alias_fallback = bool(det_sec.get("conveyor_alias_fallback", False))
+            if actual_classes and masking_on:
+                requested = [str(c).strip().lower() for c in (det_sec.get("target_classes") or []) if str(c).strip()]
                 if requested:
-                    valid_requested = [c for c in requested if c in actual_classes]
-                    missing_requested = [c for c in requested if c not in actual_classes]
+                    from .ai.object_detector import expand_allowed_classes
+                    actual_set = set(actual_classes)
+                    valid_requested = []
+                    missing_requested = []
+                    for c in requested:
+                        exp = expand_allowed_classes([c], conveyor_alias_fallback=alias_fallback) or {c}
+                        if exp & actual_set:
+                            valid_requested.append(c)
+                        else:
+                            missing_requested.append(c)
                     if not valid_requested:
                         errors.append(
                             f"None of the requested target classes ({', '.join(missing_requested[:5])}) exist in '{meta.display_name}'. "

@@ -30,12 +30,77 @@ COCO_CLASSES = [
     "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier", "toothbrush"
 ]
 
-LOGISTICS_SYNONYMS = {
-    "box / package": ["suitcase", "backpack", "handbag", "book", "cardboard box", "package", "shipping carton", "box"],
-    "sack / bag": ["suitcase", "backpack", "handbag", "plastic bag", "paper gift bag", "sack", "bag"],
-    "sack": ["suitcase", "backpack", "handbag", "plastic bag", "sack", "bag"],
-    "package": ["suitcase", "backpack", "handbag", "package", "shipping carton", "box"],
+BASE_LOGISTICS_SYNONYMS: Dict[str, List[str]] = {
+    "box / package": ["cardboard box", "flat cardboard box", "shipping carton", "package", "box", "carton"],
+    "sack / bag": [
+        "sack", "jute sack", "gunny bag", "woven sack", "polypropylene bag",
+        "cement bag", "rice bag", "filled industrial bag", "industrial pouch",
+        "paper gift bag", "plastic bag", "bag",
+    ],
+    "sack": [
+        "sack", "jute sack", "gunny bag", "woven sack", "polypropylene bag",
+        "cement bag", "rice bag", "filled industrial bag",
+    ],
+    "bag": ["plastic bag", "paper gift bag", "bag", "sack", "gunny bag", "woven sack"],
+    "package": ["package", "shipping carton", "cardboard box", "box", "carton"],
 }
+
+CONVEYOR_ALIAS_ADDONS: Dict[str, List[str]] = {
+    "box / package": ["suitcase", "backpack", "handbag", "book"],
+    "sack / bag": ["suitcase", "backpack", "handbag"],
+    "sack": ["suitcase", "backpack", "handbag"],
+    "package": ["suitcase", "backpack", "handbag"],
+}
+
+# Backward-compatible export preserving historical alias dict
+LOGISTICS_SYNONYMS: Dict[str, List[str]] = {
+    k: list(dict.fromkeys(v + CONVEYOR_ALIAS_ADDONS.get(k, [])))
+    for k, v in BASE_LOGISTICS_SYNONYMS.items()
+}
+
+
+def expand_allowed_classes(
+    allowed_classes: Optional[List[str]],
+    conveyor_alias_fallback: bool = False,
+) -> Optional[set[str]]:
+    """Normalize and expand allowed class tokens into a lowercase match set.
+
+    Generic categories like 'box / package' or 'sack / bag' expand to genuine packaging
+    subclasses. Ambiguous retail classes ('handbag', 'backpack', 'suitcase') are included
+    only when explicitly requested or when conveyor_alias_fallback=True.
+    """
+    if not allowed_classes:
+        return None
+    expanded: set[str] = set()
+    for raw in allowed_classes:
+        tok = str(raw).strip().lower()
+        if not tok:
+            continue
+        expanded.add(tok)
+        if tok in BASE_LOGISTICS_SYNONYMS:
+            expanded.update(BASE_LOGISTICS_SYNONYMS[tok])
+        if conveyor_alias_fallback and tok in CONVEYOR_ALIAS_ADDONS:
+            expanded.update(CONVEYOR_ALIAS_ADDONS[tok])
+    return expanded
+
+
+def is_class_allowed(
+    class_name: str,
+    allowed_set: Optional[set[str]],
+    conveyor_alias_fallback: bool = False,
+) -> bool:
+    """Return True if class_name matches allowed_set (with optional synonym expansion)."""
+    if allowed_set is None:
+        return True
+    cname = str(class_name).strip().lower()
+    if cname in allowed_set:
+        return True
+    for target_cat in allowed_set:
+        if target_cat in BASE_LOGISTICS_SYNONYMS and cname in BASE_LOGISTICS_SYNONYMS[target_cat]:
+            return True
+        if conveyor_alias_fallback and target_cat in CONVEYOR_ALIAS_ADDONS and cname in CONVEYOR_ALIAS_ADDONS[target_cat]:
+            return True
+    return False
 
 
 def _apply_size_and_containment_filters(
@@ -53,9 +118,10 @@ def _apply_size_and_containment_filters(
     rejected_class_count: int,
 ) -> Tuple[List[Detection], Dict[str, Any]]:
     """Shared NMS, resolution-relative size filter, and containment suppression with exact rejection counts."""
-    raw_after_class = len(candidates)
+    passed_class = len(candidates)
+    raw_candidates = passed_class + rejected_class_count
     nms_dets = nms_fn(candidates, nms_threshold=nms_threshold)
-    rejected_nms = max(0, raw_after_class - len(nms_dets))
+    rejected_nms = max(0, passed_class - len(nms_dets))
 
     ref_area = roi.area if (roi is not None and roi.area > 0) else 1.0
     ref_h = roi.height if (roi is not None and roi.height > 0) else 1.0
@@ -101,8 +167,10 @@ def _apply_size_and_containment_filters(
         rejected_containment = len(size_filtered) - len(final_dets)
 
     diag = {
-        "raw_candidates": raw_after_class + rejected_class_count,
+        "raw_candidates": raw_candidates,
+        "passed_confidence": raw_candidates,
         "rejected_class": rejected_class_count,
+        "passed_class": passed_class,
         "rejected_nms": rejected_nms,
         "rejected_size": rejected_size,
         "rejected_containment": rejected_containment,
@@ -179,7 +247,8 @@ class YOLOXObjectDetector(ObjectDetectorProvider):
                min_object_area_pct: Optional[float] = None,
                max_object_height_pct: Optional[float] = None,
                min_aspect_ratio: Optional[float] = None,
-               max_aspect_ratio: Optional[float] = None) -> InferenceResult:
+               max_aspect_ratio: Optional[float] = None,
+               conveyor_alias_fallback: bool = False) -> InferenceResult:
         t0 = time.perf_counter()
         orig_h, orig_w = frame.shape[:2]
         
@@ -187,9 +256,13 @@ class YOLOXObjectDetector(ObjectDetectorProvider):
         crop_x1, crop_y1 = 0, 0
         if roi is not None:
             px1, py1, px2, py2 = roi.to_pixel(orig_w, orig_h)
-            crop = frame[py1:py2, px1:px2]
-            crop_w, crop_h = max(1, px2 - px1), max(1, py2 - py1)
-            crop_x1, crop_y1 = px1, py1
+            if px2 > px1 + 2 and py2 > py1 + 2:
+                crop = frame[py1:py2, px1:px2]
+                crop_w, crop_h = px2 - px1, py2 - py1
+                crop_x1, crop_y1 = px1, py1
+            else:
+                crop = frame
+                crop_w, crop_h = orig_w, orig_h
         else:
             crop = frame
             crop_w, crop_h = orig_w, orig_h
@@ -229,7 +302,7 @@ class YOLOXObjectDetector(ObjectDetectorProvider):
             v_scores = max_scores[valid_mask]
             v_classes = class_ids[valid_mask]
 
-            allowed_set = set(str(a).strip().lower() for a in allowed_classes) if (class_masking_enabled and allowed_classes) else None
+            allowed_set = expand_allowed_classes(allowed_classes, conveyor_alias_fallback=conveyor_alias_fallback) if (class_masking_enabled and allowed_classes) else None
 
             for b, s, c in zip(v_boxes, v_scores, v_classes):
                 cx, cy, bw, bh = b
@@ -245,16 +318,9 @@ class YOLOXObjectDetector(ObjectDetectorProvider):
 
                 c_name = COCO_CLASSES[c] if c < len(COCO_CLASSES) else f"class_{c}"
 
-                if allowed_set is not None:
-                    matches = c_name in allowed_set
-                    if not matches:
-                        for target_cat in allowed_set:
-                            if target_cat in LOGISTICS_SYNONYMS and c_name in LOGISTICS_SYNONYMS[target_cat]:
-                                matches = True
-                                break
-                    if not matches:
-                        rejected_class += 1
-                        continue
+                if allowed_set is not None and not is_class_allowed(c_name, allowed_set, conveyor_alias_fallback=conveyor_alias_fallback):
+                    rejected_class += 1
+                    continue
 
                 candidates.append(Detection(
                     box=BoundingBox(fx1, fy1, fx2, fy2),
@@ -396,16 +462,21 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
                min_object_area_pct: Optional[float] = None,
                max_object_height_pct: Optional[float] = None,
                min_aspect_ratio: Optional[float] = None,
-               max_aspect_ratio: Optional[float] = None) -> InferenceResult:
+               max_aspect_ratio: Optional[float] = None,
+               conveyor_alias_fallback: bool = False) -> InferenceResult:
         t0 = time.perf_counter()
         orig_h, orig_w = frame.shape[:2]
 
         crop_x1, crop_y1 = 0, 0
         if roi is not None:
             px1, py1, px2, py2 = roi.to_pixel(orig_w, orig_h)
-            crop = frame[py1:py2, px1:px2]
-            crop_w, crop_h = max(1, px2 - px1), max(1, py2 - py1)
-            crop_x1, crop_y1 = px1, py1
+            if px2 > px1 + 2 and py2 > py1 + 2:
+                crop = frame[py1:py2, px1:px2]
+                crop_w, crop_h = px2 - px1, py2 - py1
+                crop_x1, crop_y1 = px1, py1
+            else:
+                crop = frame
+                crop_w, crop_h = orig_w, orig_h
         else:
             crop = frame
             crop_w, crop_h = orig_w, orig_h
@@ -439,7 +510,7 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
             v_boxes = boxes[valid]
             v_scores = max_scores[valid]
             v_classes = class_ids[valid]
-            allowed_set = set(str(a).strip().lower() for a in allowed_classes) if (class_masking_enabled and allowed_classes) else None
+            allowed_set = expand_allowed_classes(allowed_classes, conveyor_alias_fallback=conveyor_alias_fallback) if (class_masking_enabled and allowed_classes) else None
 
             for b, s, c in zip(v_boxes, v_scores, v_classes):
                 cx, cy, bw, bh = b
@@ -455,7 +526,7 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
 
                 c_name = self.classes[c] if c < len(self.classes) else f"class_{c}"
 
-                if allowed_set is not None and c_name not in allowed_set:
+                if allowed_set is not None and not is_class_allowed(c_name, allowed_set, conveyor_alias_fallback=conveyor_alias_fallback):
                     rejected_class += 1
                     continue
 
