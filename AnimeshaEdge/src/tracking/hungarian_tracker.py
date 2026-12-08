@@ -80,7 +80,7 @@ class HungarianVelocityTracker(BaseTracker):
         active_track_ids = list(self._tracks.keys())
         if not active_track_ids:
             for det in detections:
-                if det.confidence >= self.low_threshold:
+                if det.confidence >= self.high_threshold:
                     self._create_track(det, ts)
             return [t for t in self._tracks.values() if t.is_confirmed]
 
@@ -105,14 +105,21 @@ class HungarianVelocityTracker(BaseTracker):
             gate = self.iou_gate if track.hits >= 2 else self.iou_gate_birth
 
             for j, det in enumerate(detections):
-                # Class compatibility check
-                same_family = (track.class_name == det.class_name) or                               ("sack" in track.class_name and "box" in det.class_name) or                               ("box" in track.class_name and "sack" in det.class_name)
-                if not same_family and track.class_id != det.class_id:
-                    continue
+                if getattr(self, "class_aware", True):
+                    # Class compatibility check (keep conveyor packaging synonyms compatible; never merge person with package)
+                    t_cn = (track.class_name or "").lower()
+                    d_cn = (det.class_name or "").lower()
+                    _pkg_terms = ("sack", "box", "bag", "package", "parcel", "carton", "pillow")
+                    t_is_pkg = any(k in t_cn for k in _pkg_terms)
+                    d_is_pkg = any(k in d_cn for k in _pkg_terms)
+                    same_family = (t_cn == d_cn) or (t_is_pkg and d_is_pkg)
+                    if not same_family and track.class_id != det.class_id:
+                        continue
 
                 iou = pred_b.iou(det.box)
                 dist = ((pred_b.center[0] - det.box.center[0])**2 + (pred_b.center[1] - det.box.center[1])**2)**0.5
-                max_allowed = max(0.08, pred_b.width * self.birth_travel_widths_per_sec * dt)
+                # Cap zero-IoU jump distance so distant upstream/downstream bags cannot swap IDs on wide boxes or large strides
+                max_allowed = min(0.22, max(0.08, pred_b.width * self.birth_travel_widths_per_sec * dt))
 
                 if iou >= gate:
                     cost_matrix[i, j] = 1.0 - iou
@@ -178,8 +185,10 @@ class HungarianVelocityTracker(BaseTracker):
 
         track.box = det.box
         track.confidence = det.confidence
-        track.class_id = det.class_id
-        track.class_name = det.class_name
+        _generic = {"moving_item", "moving_bright_item", "item", "object"}
+        if (det.class_name or "").strip().lower() not in _generic or (track.class_name or "").strip().lower() in _generic:
+            track.class_id = det.class_id
+            track.class_name = det.class_name
         track.hits += 1
         track.time_since_update = 0
         track.history.append((ts, new_cx, new_cy))

@@ -1740,7 +1740,17 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         if resolved is None:
             handler._fail("no such picture", 404)
         else:
-            handler._send(resolved[0].read_bytes(), resolved[1])
+            media_bytes = None
+            for _attempt in range(5):
+                try:
+                    media_bytes = resolved[0].read_bytes()
+                    break
+                except (PermissionError, OSError):
+                    time.sleep(0.015)
+            if media_bytes is None:
+                handler._fail("media temporarily busy", 503)
+            else:
+                handler._send(media_bytes, resolved[1])
     else:
         return False
     return True
@@ -2091,6 +2101,8 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
         class_masking_enabled = bool(payload["class_masking_enabled"]) if payload.get("class_masking_enabled") is not None else None
         model_id = payload.get("model_id") or None
         counting_direction = payload.get("counting_direction") or None
+        counting_mode = payload.get("counting_mode") or None
+        frame_stride = int(payload["frame_stride"]) if payload.get("frame_stride") is not None else None
         flip = bool(payload.get("flip", False))
         both_ways = bool(payload.get("both_ways", True))
         show_directions = bool(payload.get("show_directions", False))
@@ -2122,6 +2134,8 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
                 class_masking_enabled=class_masking_enabled,
                 model_id=model_id,
                 counting_direction=counting_direction,
+                counting_mode=counting_mode,
+                frame_stride=frame_stride,
             )
             activity.add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
             handler._json({"ok": True, "job": job.to_dict()})
@@ -3063,6 +3077,9 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
         class_masking_enabled = (mask_q in ("1", "true")) if mask_q else None
         model_id = q_get("model_id") or None
         counting_direction = q_get("counting_direction") or None
+        counting_mode = q_get("counting_mode") or None
+        stride_q = q_get("frame_stride")
+        frame_stride = int(stride_q) if stride_q else None
         flip = q_get("flip", "0") in ("1", "true")
         both_ways = q_get("both_ways", "1") not in ("0", "false")
         show_directions = q_get("show_directions", "0") in ("1", "true")
@@ -3095,6 +3112,8 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
                 class_masking_enabled=class_masking_enabled,
                 model_id=model_id,
                 counting_direction=counting_direction,
+                counting_mode=counting_mode,
+                frame_stride=frame_stride,
             )
             state["activity"].add(f"Started video counting job ({preset_id or build}) for {job.ref}", "belt")
             handler._json({"ok": True, "job": job.to_dict(), "video_path": str(target_path)})

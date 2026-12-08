@@ -106,26 +106,40 @@ class DirectionalCountingEngine:
             cx, cy = track.center
             curr_side = self.line.get_side(cx, cy)
 
-            # Initialize track's origin side if not set
-            if track.last_crossing_side is None:
-                if len(track.history) >= 2:
-                    first_x, first_y = track.history[0][1], track.history[0][2]
-                    track.last_crossing_side = self.line.get_side(first_x, first_y)
-                else:
-                    track.last_crossing_side = curr_side
+            # Initialize track's origin side from history; NEVER lock origin_side to 0 inside deadband
+            if track.last_crossing_side in (None, 0):
+                origin = 0
+                for _, hx, hy in track.history:
+                    s = self.line.get_side(hx, hy)
+                    if s != 0:
+                        origin = s
+                        break
+                if origin == 0 and track.history:
+                    first_d = self.line.signed_distance(track.history[0][1], track.history[0][2])
+                    if abs(first_d) >= 0.01:
+                        origin = -1 if first_d < 0 else 1
+                track.last_crossing_side = origin if origin != 0 else None
+                if track.last_crossing_side is None:
                     continue
+
+            # If current centroid is inside the band, allow clean cross if displacement confirms clear side flip
+            eff_curr = curr_side
+            if eff_curr == 0 and self.line.margin_norm > 0:
+                curr_d = self.line.signed_distance(cx, cy)
+                if abs(curr_d) >= 0.015:
+                    eff_curr = -1 if curr_d < 0 else 1
 
             # Check if track transitioned across the line from one side to the opposite side
             origin_side = track.last_crossing_side
-            if origin_side != 0 and curr_side != 0 and curr_side != origin_side:
+            if origin_side != 0 and eff_curr != 0 and eff_curr != origin_side:
                 # A crossing occurred!
-                direction = "IN" if curr_side == self.in_direction_side else "OUT"
+                direction = "IN" if eff_curr == self.in_direction_side else "OUT"
                 
                 # Mark track as counted (Track-specific validation!)
                 track.is_counted = True
                 track.counted_direction = direction
                 track.counted_timestamp = ts
-                track.last_crossing_side = curr_side
+                track.last_crossing_side = eff_curr
 
                 self.total_count += 1
                 if direction == "IN":
@@ -146,7 +160,7 @@ class DirectionalCountingEngine:
                         "displacement_norm": track.total_displacement,
                         "duration_sec": track.active_duration_sec,
                         "origin_side": origin_side,
-                        "destination_side": curr_side
+                        "destination_side": eff_curr
                     }
                 )
                 self.events.append(event)
@@ -154,3 +168,81 @@ class DirectionalCountingEngine:
                 log.info(f"Crossed line: Track {track.track_id} ({track.class_name}) -> {direction} (Total: {self.total_count})")
 
         return new_crossings
+
+    def update_roi_zone(
+        self,
+        tracks: List[TrackedObject],
+        roi_bounds: Tuple[float, float, float, float],
+        timestamp: Optional[float] = None,
+        min_transit_norm: float = 0.07,
+    ) -> List[CrossingEvent]:
+        """2D ROI Zone Gate detector: evaluates tracks completing transit inside an ROI rectangle
+        in addition to virtual line transitions, preventing fast/tilted bags from being missed."""
+        events = self.update(tracks, timestamp=timestamp)
+        ts = timestamp if timestamp is not None else time.time()
+        rx1, ry1, rx2, ry2 = roi_bounds
+        rw = max(0.05, rx2 - rx1)
+        rh = max(0.05, ry2 - ry1)
+
+        for track in tracks:
+            if track.is_counted or track.hits < self.min_hits_before_crossing or not track.history:
+                continue
+            disp = track.total_displacement
+            if disp < max(self.min_displacement_norm, min_transit_norm):
+                continue
+            fx, fy = track.history[0][1], track.history[0][2]
+            cx, cy = track.center
+            if not (rx1 <= cx <= rx2 and ry1 <= cy <= ry2):
+                continue
+
+            # Check dominant travel across ROI zone midpoint along active flow axis
+            dx = cx - fx
+            dy = cy - fy
+            crossed_mid = False
+            if abs(dy) >= abs(dx) and abs(dy) >= rh * 0.20:
+                mid_y = ry1 + rh * 0.50
+                crossed_mid = (fy < mid_y <= cy) or (fy > mid_y >= cy)
+            elif abs(dx) > abs(dy) and abs(dx) >= rw * 0.20:
+                mid_x = rx1 + rw * 0.50
+                crossed_mid = (fx < mid_x <= cx) or (fx > mid_x >= cx)
+
+            if not crossed_mid:
+                continue
+
+            curr_side = self.line.get_side(cx, cy)
+            if curr_side == 0:
+                curr_d = self.line.signed_distance(cx, cy)
+                curr_side = -1 if curr_d < 0 else 1
+            direction = "IN" if curr_side == self.in_direction_side else "OUT"
+
+            track.is_counted = True
+            track.counted_direction = direction
+            track.counted_timestamp = ts
+            track.last_crossing_side = curr_side
+
+            self.total_count += 1
+            if direction == "IN":
+                self.in_count += 1
+            else:
+                self.out_count += 1
+
+            evt = CrossingEvent(
+                event_id=f"evt_{track.track_id}_{int(ts*1000)}",
+                track_id=track.track_id,
+                timestamp=ts,
+                direction=direction,
+                class_name=track.class_name,
+                confidence=track.confidence,
+                center=(cx, cy),
+                box=(track.box.x1, track.box.y1, track.box.x2, track.box.y2),
+                metadata={
+                    "mode": "roi_zone",
+                    "displacement_norm": disp,
+                    "duration_sec": track.active_duration_sec,
+                },
+            )
+            self.events.append(evt)
+            events.append(evt)
+            log.info(f"ROI Zone transit: Track {track.track_id} ({track.class_name}) -> {direction} (Total: {self.total_count})")
+
+        return events

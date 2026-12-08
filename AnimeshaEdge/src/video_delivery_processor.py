@@ -124,6 +124,7 @@ class VideoJob:
     confidence_threshold: float | None = None
     class_masking_enabled: bool | None = None
     counting_direction: str = "both"
+    counting_mode: str = "line"
     production_direction: str = "both"
     video_width: int = 0
     video_height: int = 0
@@ -173,6 +174,7 @@ class VideoJob:
             "confidence_threshold": self.confidence_threshold,
             "class_masking_enabled": self.class_masking_enabled,
             "counting_direction": self.counting_direction,
+            "counting_mode": self.counting_mode,
             "production_direction": self.production_direction,
             "status": self.status,
             "current_frame": self.current_frame,
@@ -289,6 +291,7 @@ class VideoDeliveryProcessor:
                             confidence_threshold=item.get("confidence_threshold"),
                             class_masking_enabled=item.get("class_masking_enabled"),
                             counting_direction=item.get("counting_direction", "both"),
+                            counting_mode=item.get("counting_mode", "line"),
                             production_direction=item.get("production_direction", "both"),
                             video_width=int(item.get("video_width", 0)),
                             video_height=int(item.get("video_height", 0)),
@@ -405,6 +408,8 @@ class VideoDeliveryProcessor:
         class_masking_enabled: bool | None = None,
         model_id: str | None = None,
         counting_direction: str | None = None,
+        counting_mode: str | None = None,
+        frame_stride: int | None = None,
     ) -> VideoJob:
         vpath = Path(video_path)
         if not vpath.exists():
@@ -453,6 +458,8 @@ class VideoDeliveryProcessor:
             if model_id:
                 resolved_cfg.setdefault("model", {})["model_id"] = str(model_id).strip()
                 resolved_cfg["model"].pop("file_name", None)
+            if frame_stride is not None and int(frame_stride) >= 1:
+                resolved_cfg.setdefault("model", {})["frame_stride"] = int(frame_stride)
             if confidence_threshold is not None:
                 resolved_cfg.setdefault("detection", {})["confidence_threshold"] = float(confidence_threshold)
             if class_masking_enabled is not None:
@@ -470,6 +477,8 @@ class VideoDeliveryProcessor:
                     pass
             if counting_direction:
                 resolved_cfg.setdefault("counting", {})["direction"] = str(counting_direction).lower()
+            if counting_mode and str(counting_mode).strip().lower() in ("line", "roi_zone"):
+                resolved_cfg.setdefault("counting", {})["mode"] = str(counting_mode).strip().lower()
 
         eff_method = (detection_method or "").strip().lower()
         if not eff_method:
@@ -494,6 +503,7 @@ class VideoDeliveryProcessor:
             bool((resolved_cfg or {}).get("roi", {}).get("enabled", False)) if not roi else True
         )
         eff_dir = (counting_direction or (resolved_cfg or {}).get("counting", {}).get("direction") or ("both" if both_ways else "in")).lower()
+        eff_cnt_mode = (counting_mode or (resolved_cfg or {}).get("counting", {}).get("mode") or ("roi_zone" if (build.lower() == "roi_test" and (roi_enabled or roi)) else "line")).strip().lower()
 
         # Ensure unique job id
         job_id = f"job-{int(time.time())}-{uuid.uuid4().hex[:6]}"
@@ -519,6 +529,7 @@ class VideoDeliveryProcessor:
             class_masking_enabled=class_masking_enabled,
             model_id=str(model_id or (resolved_cfg or {}).get("model", {}).get("model_id") or ""),
             counting_direction=eff_dir,
+            counting_mode=eff_cnt_mode,
             production_direction=eff_dir if eff_dir in ("in", "out") else "in",
             job_config={
                 "build": build.lower(),
@@ -597,6 +608,7 @@ class VideoDeliveryProcessor:
             else:
                 self._process_test_build(cap, job, video_fps)
 
+            self._generate_stitched_sheet(job.ref)
             job.status = "completed"
             job.progress_percent = 100.0
             job.finished_at = datetime.now().isoformat(timespec="seconds")
@@ -606,9 +618,6 @@ class VideoDeliveryProcessor:
                 f"Video job {job.job_id} completed: {job.total_crossings} crossings "
                 f"(IN={job.forward_count}, OUT={job.reverse_count}, Net={job.net_count}) into {job.ref}"
             )
-
-            # Stitch contact sheet grid for the delivery if items were recorded
-            self._generate_stitched_sheet(job.ref)
 
         except Exception as e:
             job.status = "error"
@@ -687,8 +696,16 @@ class VideoDeliveryProcessor:
         for attr in ("high_threshold", "low_threshold", "iou_gate", "max_age_seconds"):
             if hasattr(tracker, attr) and attr in trk_cfg:
                 setattr(tracker, attr, float(trk_cfg[attr]))
-        if hasattr(tracker, "min_hits") and "min_hits" in trk_cfg:
-            setattr(tracker, "min_hits", int(trk_cfg["min_hits"]))
+        conf_floor_val = float(det_cfg.get("confidence_threshold", 0.25))
+        if hasattr(tracker, "high_threshold"):
+            tracker.high_threshold = min(float(tracker.high_threshold), conf_floor_val)
+        if hasattr(tracker, "low_threshold"):
+            tracker.low_threshold = min(float(tracker.low_threshold), conf_floor_val * 0.6)
+        if "min_hits" in trk_cfg:
+            if hasattr(tracker, "min_hits"):
+                setattr(tracker, "min_hits", int(trk_cfg["min_hits"]))
+            if hasattr(tracker, "min_hits_to_confirm"):
+                setattr(tracker, "min_hits_to_confirm", int(trk_cfg["min_hits"]))
         if hasattr(tracker, "class_aware") and "class_aware" in trk_cfg:
             setattr(tracker, "class_aware", bool(trk_cfg["class_aware"]))
 
@@ -707,12 +724,13 @@ class VideoDeliveryProcessor:
         if roi_tuple:
             job.roi = f"{roi_tuple[0]:.4f},{roi_tuple[1]:.4f},{roi_tuple[2]:.4f},{roi_tuple[3]:.4f}"
 
-        vl = VirtualLine(float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]), margin_norm=0.05)
+        eff_cnt_mode = (getattr(job, "counting_mode", None) or cnt_cfg.get("mode") or "line").strip().lower()
+        vl = VirtualLine(float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]), margin_norm=0.025)
         counting_engine = DirectionalCountingEngine(
             line=vl,
             stationary_suppression_enabled=bool(trk_cfg.get("stationary_suppression_enabled", True)),
             min_displacement_norm=float(trk_cfg.get("min_displacement_norm", 0.03)),
-            min_hits_before_crossing=int(cnt_cfg.get("min_hits_before_crossing", 3)),
+            min_hits_before_crossing=int(cnt_cfg.get("min_hits_before_crossing", 2 if eff_cnt_mode == "roi_zone" else 3)),
         )
 
         look_model = None
@@ -732,10 +750,16 @@ class VideoDeliveryProcessor:
         last_live_update = 0.0
         last_save = 0.0
         stride = max(1, int(mod_cfg.get("frame_stride", 1)))
+        if hasattr(tracker, "max_lost_frames") and "max_age_seconds" in trk_cfg:
+            eff_hz = max(1.0, float(video_fps) / float(stride))
+            tracker.max_lost_frames = max(3, min(30, int(round(float(trk_cfg["max_age_seconds"]) * eff_hz))))
         cached_dets = []
+        tracks = []
         clock = VideoTimestampClock(fps=video_fps, prefer_decoder_pts=True)
         confirmed_tids: set[int] = set()
         counted_tids: set[int] = set()
+        retired_tids: set[int] = set()
+        recent_crossings: list[tuple[float, str, BoundingBox]] = []
         latencies: list[float] = []
         masking_on = bool(det_cfg.get("class_masking_enabled", True)) and bool(det_cfg.get("target_classes"))
         alias_fallback = bool(det_cfg.get("conveyor_alias_fallback", False))
@@ -754,10 +778,17 @@ class VideoDeliveryProcessor:
                 video_ts = clock.next_timestamp(cap.get(cv2.CAP_PROP_POS_MSEC), frame_idx)
                 fh, fw = frame.shape[:2]
 
-                if frame_idx == 1 or frame_idx % stride == 0:
+                ran_inference = (frame_idx == 1 or frame_idx % stride == 0)
+                if ran_inference:
+                    # Feed down to tracker.low_threshold for two-stage ByteTrack association so moving sacks
+                    # survive brief mid-belt confidence dips while newborn tracks still require high_threshold.
+                    eff_det_conf = conf_floor_val
+                    if eff_method in ("ai", "hybrid") and hasattr(tracker, "low_threshold") and hasattr(tracker, "high_threshold"):
+                        eff_det_conf = min(conf_floor_val, max(0.05, float(getattr(tracker, "low_threshold", conf_floor_val))))
+
                     inf_res = detector.detect(
                         frame,
-                        confidence_threshold=float(det_cfg.get("confidence_threshold", 0.25)),
+                        confidence_threshold=eff_det_conf,
                         roi=roi_box,
                         containment_filter_enabled=bool(det_cfg.get("containment_filter_enabled", False)),
                         containment_threshold=float(det_cfg.get("containment_iou_threshold", 0.60)),
@@ -778,6 +809,20 @@ class VideoDeliveryProcessor:
                     job.avg_latency_ms = sum(latencies) / len(latencies)
 
                     cached_dets = inf_res.detections
+                    if roi_box is not None and eff_method in ("ai", "hybrid"):
+                        roi_w = max(0.05, roi_box.x2 - roi_box.x1)
+                        roi_h = max(0.05, roi_box.y2 - roi_box.y1)
+                        roi_area = roi_w * roi_h
+                        if roi_area >= 0.25:
+                            filtered_roi = []
+                            for d_item in cached_dets:
+                                bw_d = max(0.0, d_item.box.x2 - d_item.box.x1)
+                                bh_d = max(0.0, d_item.box.y2 - d_item.box.y1)
+                                rel_area = (bw_d * bh_d) / roi_area
+                                if ((bh_d / roi_h) > 0.78 and (bw_d / roi_w) > 0.65 and d_item.confidence < 0.30) or (rel_area > 0.62 and d_item.confidence < 0.35):
+                                    continue
+                                filtered_roi.append(d_item)
+                            cached_dets = filtered_roi
                     diag = inf_res.diagnostics or {}
                     raw_n = int(diag.get("raw_candidates", len(cached_dets)))
                     pass_conf = int(diag.get("passed_confidence", raw_n))
@@ -795,68 +840,93 @@ class VideoDeliveryProcessor:
                     for k in ("rejected_class", "rejected_nms", "rejected_size", "rejected_containment"):
                         job.rejected_reasons[k] = job.rejected_reasons.get(k, 0) + int(diag.get(k, 0))
 
-                det_for_track = cached_dets
-                if det_cfg.get("exclude_people_from_counts"):
-                    det_for_track = [d for d in cached_dets if d.class_name.lower() != "person"]
+                    det_for_track = cached_dets
+                    if det_cfg.get("exclude_people_from_counts"):
+                        det_for_track = [d for d in cached_dets if d.class_name.lower() != "person"]
 
-                tracks = tracker.update(det_for_track, timestamp=video_ts)
-                job.active_items_count = len(tracks)
-                for t in tracks:
-                    if getattr(t, "hits", 0) >= int(trk_cfg.get("min_hits", 2)):
-                        confirmed_tids.add(t.track_id)
-                job.confirmed_tracks = len(confirmed_tids)
+                    tracks = [t for t in tracker.update(det_for_track, timestamp=video_ts) if t.track_id not in retired_tids]
+                    visible_tracks = [t for t in tracks if getattr(t, "time_since_update", 0) == 0]
+                    job.active_items_count = len(visible_tracks)
+                    for t in tracks:
+                        if getattr(t, "hits", 0) >= int(trk_cfg.get("min_hits", 2)):
+                            confirmed_tids.add(t.track_id)
+                    job.confirmed_tracks = len(confirmed_tids)
 
-                if cnt_cfg.get("enabled", True):
-                    crossings = counting_engine.update(tracks, timestamp=video_ts, frame_width=fw, frame_height=fh)
-                    for evt in crossings:
-                        d_low = evt.direction.lower()
-                        bx1, by1, bx2, by2 = [int(round(evt.box[i] * (fw if i % 2 == 0 else fh))) for i in range(4)]
-                        bx1, by1 = max(0, bx1), max(0, by1)
-                        bx2, by2 = min(fw, bx2), min(fh, by2)
-
-                        crop = frame[by1:by2, bx1:bx2] if (bx2 - bx1 >= 20 and by2 - by1 >= 20) else None
-                        if crop is not None:
-                            crop_fname = f"crop_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
-                            cv2.imwrite(str(picture_dir / crop_fname), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
-
-                        annotated_snap = frame.copy()
-                        if roi_box:
-                            rx1_px, ry1_px, rx2_px, ry2_px = roi_box.to_pixel(fw, fh)
-                            cv2.rectangle(annotated_snap, (rx1_px, ry1_px), (rx2_px, ry2_px), (34, 197, 94), 2)
-                        cv2.line(annotated_snap, (int(vl.x1 * fw), int(vl.y1 * fh)), (int(vl.x2 * fw), int(vl.y2 * fh)), (0, 140, 255), 2)
-                        cv2.rectangle(annotated_snap, (bx1, by1), (bx2, by2), (0, 200, 100), 3)
-                        cv2.putText(annotated_snap, f"#{evt.track_id} {evt.class_name} | {evt.direction}", (bx1, max(by1 - 8, 16)),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 100), 2, cv2.LINE_AA)
-                        snap_fname = f"snap_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
-                        cv2.imwrite(str(picture_dir / snap_fname), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
-                        snap_rel = f"data/belt_items/{job.ref}/{snap_fname}"
-
-                        fp = None
-                        if look_model and crop is not None:
-                            try:
-                                fp = fingerprint(crop, float((bx2 - bx1) * (by2 - by1)), look_model)
-                            except Exception:
-                                fp = None
-
-                        self._insert_test_item(
-                            store, delivery_id, evt.track_id, d_low, snap_rel, fp,
-                            evt.class_name, camera_id="unified-video", video_time=round(video_ts, 2)
-                        )
-                        counted_tids.add(evt.track_id)
-                        if d_low == "in":
-                            job.in_count += 1
+                    if cnt_cfg.get("enabled", True):
+                        if eff_cnt_mode == "roi_zone" and roi_tuple is not None:
+                            crossings = counting_engine.update_roi_zone(tracks, roi_tuple, timestamp=video_ts)
                         else:
-                            job.out_count += 1
-                        summary = compute_counting_summary(
-                            job.in_count, job.out_count, len(counted_tids), job.production_direction
-                        )
-                        job.forward_count = summary["forward_count"]
-                        job.reverse_count = summary["reverse_count"]
-                        job.total_crossings = summary["total_crossings"]
-                        job.net_count = summary["net_count"]
-                        job.unique_products = summary["unique_products"]
-                        job.production_count = summary["production_count"]
-                        job.total_count = summary["total_crossings"]
+                            crossings = counting_engine.update(tracks, timestamp=video_ts, frame_width=fw, frame_height=fh)
+                        recent_crossings = [(ts_c, dir_c, bx_c) for (ts_c, dir_c, bx_c) in recent_crossings if (video_ts - ts_c) <= 0.85]
+                        for evt in crossings:
+                            evt_box = BoundingBox(*evt.box)
+                            ex_cx, ex_cy = evt.center
+                            if any(
+                                dir_c == evt.direction and (evt_box.iou(pb) >= 0.15 or math.hypot(ex_cx - pb.center[0], ex_cy - pb.center[1]) < 0.10)
+                                for _, dir_c, pb in recent_crossings
+                            ):
+                                continue
+                            recent_crossings.append((video_ts, evt.direction, evt_box))
+                            d_low = evt.direction.lower()
+                            bx1, by1, bx2, by2 = [int(round(evt.box[i] * (fw if i % 2 == 0 else fh))) for i in range(4)]
+                            bx1, by1 = max(0, bx1), max(0, by1)
+                            bx2, by2 = min(fw, bx2), min(fh, by2)
+
+                            crop = frame[by1:by2, bx1:bx2] if (bx2 - bx1 >= 20 and by2 - by1 >= 20) else None
+                            if crop is not None:
+                                crop_fname = f"crop_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
+                                cv2.imwrite(str(picture_dir / crop_fname), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+
+                            annotated_snap = frame.copy()
+                            if roi_box:
+                                rx1_px, ry1_px, rx2_px, ry2_px = roi_box.to_pixel(fw, fh)
+                                cv2.rectangle(annotated_snap, (rx1_px, ry1_px), (rx2_px, ry2_px), (34, 197, 94), 2)
+                            cv2.line(annotated_snap, (int(vl.x1 * fw), int(vl.y1 * fh)), (int(vl.x2 * fw), int(vl.y2 * fh)), (0, 140, 255), 2)
+                            cv2.rectangle(annotated_snap, (bx1, by1), (bx2, by2), (0, 200, 100), 3)
+                            cv2.putText(annotated_snap, f"#{evt.track_id} {evt.class_name} | {evt.direction}", (bx1, max(by1 - 8, 16)),
+                                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 100), 2, cv2.LINE_AA)
+                            snap_fname = f"snap_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
+                            cv2.imwrite(str(picture_dir / snap_fname), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            snap_rel = f"data/belt_items/{job.ref}/{snap_fname}"
+
+                            fp = None
+                            if look_model and crop is not None:
+                                try:
+                                    fp = fingerprint(crop, float((bx2 - bx1) * (by2 - by1)), look_model)
+                                except Exception:
+                                    fp = None
+
+                            self._insert_test_item(
+                                store, delivery_id, evt.track_id, d_low, snap_rel, fp,
+                                evt.class_name, camera_id="unified-video", video_time=round(video_ts, 2)
+                            )
+                            counted_tids.add(evt.track_id)
+                            if d_low == "in":
+                                job.in_count += 1
+                            else:
+                                job.out_count += 1
+                            summary = compute_counting_summary(
+                                job.in_count, job.out_count, len(counted_tids), job.production_direction
+                            )
+                            job.forward_count = summary["forward_count"]
+                            job.reverse_count = summary["reverse_count"]
+                            job.total_crossings = summary["total_crossings"]
+                            job.net_count = summary["net_count"]
+                            job.unique_products = summary["unique_products"]
+                            job.production_count = summary["production_count"]
+                            job.total_count = summary["total_crossings"]
+
+                        # Retire counted tracks well downstream of the counting boundary so they cannot
+                        # linger and swallow subsequent sacks on the conveyor.
+                        for tr_obj in list(tracks):
+                            if getattr(tr_obj, "is_counted", False):
+                                curr_dist = abs(vl.signed_distance(tr_obj.center[0], tr_obj.center[1]))
+                                ct_ts = float(getattr(tr_obj, "counted_timestamp", None) or video_ts)
+                                since_cnt = max(0.0, video_ts - ct_ts)
+                                if (curr_dist >= 0.14 and since_cnt >= 0.35) or (since_cnt >= 1.2 and curr_dist >= 0.06):
+                                    retired_tids.add(tr_obj.track_id)
+                                    if hasattr(tracker, "_tracks"):
+                                        tracker._tracks.pop(tr_obj.track_id, None)
 
                 cur_t = time.time()
                 if cur_t - last_live_update >= 0.05:
@@ -867,7 +937,10 @@ class VideoDeliveryProcessor:
                         cv2.rectangle(ann, (rx1_px, ry1_px), (rx2_px, ry2_px), (34, 197, 94), 2)
                     if cnt_cfg.get("enabled", True):
                         cv2.line(ann, (int(vl.x1 * fw), int(vl.y1 * fh)), (int(vl.x2 * fw), int(vl.y2 * fh)), (0, 140, 255), 2)
-                    for t in tracks:
+                    # Draw only actively matched tracks (hide coasting lost tracks so stale motion ghosts
+                    # never stack a second box over active semantic tracks).
+                    active_draw = [t for t in tracks if getattr(t, "time_since_update", 0) == 0]
+                    for t in active_draw:
                         bx1, by1, bx2, by2 = t.box.to_pixel(fw, fh)
                         cv2.rectangle(ann, (bx1, by1), (bx2, by2), (220, 30, 15), 2)
                         cv2.putText(ann, f"#{t.track_id} {t.class_name} {t.confidence:.2f}", (bx1, max(by1 - 6, 16)),

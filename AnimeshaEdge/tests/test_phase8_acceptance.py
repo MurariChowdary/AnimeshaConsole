@@ -243,9 +243,52 @@ def test_video_processor_restart_persistence():
         vdp.DATA_DIR, vdp.UPLOADS_DIR, vdp.BELT_DB_PATH, vdp.BELT_PICTURES_DIR, vdp.JOBS_STORE_PATH, vdp.VideoDeliveryProcessor._instance = orig
 
 
+def test_tracker_jump_cap_and_roi_zone_deadband_recovery():
+    # Verify HungarianVelocityTracker enforces high_threshold on cold-start tracks and rejects >0.22 zero-IoU teleports
+    trk = HungarianVelocityTracker(high_threshold=0.12, low_threshold=0.06, min_hits_to_confirm=2, iou_gate=0.12, max_lost_frames=7)
+    trk.class_aware = False
+    low_noise = [Detection(BoundingBox(0.20, 0.60, 0.70, 0.80), 0, "bag", 0.07)]
+    assert trk.update(low_noise, timestamp=0.0) == []
+    assert len(trk._tracks) == 0, "Cold-start track must require high_threshold, not low_threshold"
+
+    bag_a = [Detection(BoundingBox(0.25, 0.55, 0.75, 0.75), 0, "bag", 0.25)]
+    trk.update(bag_a, timestamp=0.1)
+    bag_a_up = [Detection(BoundingBox(0.25, 0.50, 0.75, 0.70), 0, "bag", 0.26)]
+    confirmed = trk.update(bag_a_up, timestamp=0.2)
+    assert len(confirmed) == 1
+    tid_a = confirmed[0].track_id
+
+    # Bag far across belt (>0.22 center jump, zero IoU) must NOT hijack Track A; it must form a separate track
+    bag_b_far = [Detection(BoundingBox(0.25, 0.12, 0.75, 0.24), 0, "bag", 0.28)]
+    trk.update(bag_b_far, timestamp=0.35)
+    res_far = trk.update(bag_b_far, timestamp=0.50)
+    assert any(t.track_id != tid_a for t in res_far), f"Expected separate track for distant bag, got {res_far}"
+
+    # Verify deadband origin_side==0 recovery in DirectionalCountingEngine.update and 2D ROI transit in update_roi_zone
+    vl = VirtualLine(0.0, 0.50, 1.0, 0.50, margin_norm=0.025)
+    eng_line = DirectionalCountingEngine(vl, stationary_suppression_enabled=True, min_displacement_norm=0.025, min_hits_before_crossing=2)
+    trk2 = HungarianVelocityTracker(high_threshold=0.12, low_threshold=0.06, min_hits_to_confirm=2, iou_gate=0.12)
+    trk2.class_aware = False
+    ev_line = []
+    for step, y1 in enumerate([0.42, 0.46, 0.40, 0.30, 0.18]):  # starts deadband (cy=0.51), +1 side (0.55), crosses to -1 side (0.39->0.27)
+        det = [Detection(BoundingBox(0.25, y1, 0.75, y1 + 0.18), 0, "sack", 0.30)]
+        ev_line.extend(eng_line.update(trk2.update(det, timestamp=step * 0.13), timestamp=step * 0.13))
+    assert len(ev_line) == 1, f"Expected deadband recovery crossing=1, got {len(ev_line)}"
+
+    eng_roi = DirectionalCountingEngine(vl, stationary_suppression_enabled=True, min_displacement_norm=0.025, min_hits_before_crossing=2)
+    trk3 = HungarianVelocityTracker(high_threshold=0.12, low_threshold=0.06, min_hits_to_confirm=2, iou_gate=0.12)
+    trk3.class_aware = False
+    ev_roi = []
+    for step, y1 in enumerate([0.62, 0.54, 0.45, 0.33, 0.21]):
+        det = [Detection(BoundingBox(0.25, y1, 0.75, y1 + 0.16), 0, "jute bag", 0.30)]
+        ev_roi.extend(eng_roi.update_roi_zone(trk3.update(det, timestamp=step * 0.13), (0.15, 0.12, 0.85, 0.88), timestamp=step * 0.13))
+    assert len(ev_roi) == 1, f"Expected roi_zone crossing=1, got {len(ev_roi)}"
+
+
 if __name__ == "__main__":
     test_portrait_and_landscape_geometries()
     test_rapid_consecutive_crossings_and_bidirectional_counts()
     test_empty_belt_zero_fp_and_worker_exclusion()
     test_video_processor_restart_persistence()
+    test_tracker_jump_cap_and_roi_zone_deadband_recovery()
     print("ALL PHASE 8 ACCEPTANCE TESTS PASSED!")

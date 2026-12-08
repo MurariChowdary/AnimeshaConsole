@@ -4792,14 +4792,15 @@ PAGES.items = async (el) => {
       }
     }
 
-    // Live frame stream loader
-    if (liveImg && j.ref && !activeLiveFrameLoading && j.status === "processing") {
+    // Live frame stream loader (wait until frame >= 1 to avoid startup 404, and retain final frame on completion)
+    if (liveImg && j.ref && !activeLiveFrameLoading && (j.current_frame || 0) > 0 && (j.status === "processing" || (j.status === "completed" && liveImg.dataset.finalRef !== j.job_id))) {
       activeLiveFrameLoading = true;
       const liveSrc = `/media?path=data/belt_items/${encodeURIComponent(j.ref)}/live_annotated.jpg&t=${Date.now()}`;
       const imgTester = new Image();
       imgTester.onload = () => {
         liveImg.src = liveSrc;
         liveImg.style.display = "block";
+        if (j.status === "completed") liveImg.dataset.finalRef = j.job_id;
         if (livePlaceholder) livePlaceholder.style.display = "none";
         activeLiveFrameLoading = false;
       };
@@ -4902,7 +4903,11 @@ PAGES.items = async (el) => {
           updateVideoProgressDOM(j);
         }
       } catch (err) {
-        console.warn("Video polling error:", err);
+        // Ignore transient sleep/tab-suspend network errors (e.g., ERR_NETWORK_IO_SUSPENDED)
+        const msg = String(err?.message || err || "");
+        if (!document.hidden && !/Failed to fetch|NetworkError|Load failed|AbortError/i.test(msg)) {
+          console.warn("Video polling error:", err);
+        }
       }
     }, 600);
   }
@@ -5307,6 +5312,24 @@ PAGES.items = async (el) => {
                       <option value="out_only">OUT Only</option>
                     </select>
                   </label>
+                  <label class="field" style="margin:0">
+                    <span class="small" style="font-weight:600">Counting Trigger</span>
+                    <select id="videoCountingModeSelect" class="input sm">
+                      <option value="">Auto (Preset)</option>
+                      <option value="line">Virtual Line Crossing</option>
+                      <option value="roi_zone">2D ROI Zone Gate</option>
+                    </select>
+                  </label>
+                  <label class="field" style="margin:0">
+                    <span class="small" style="font-weight:600">Frame Stride</span>
+                    <select id="videoStrideSelect" class="input sm">
+                      <option value="">Auto (Preset)</option>
+                      <option value="1">1x (Every Frame)</option>
+                      <option value="2">2x (Balanced)</option>
+                      <option value="3">3x (Fast CPU)</option>
+                      <option value="4">4x (Fast Sack)</option>
+                    </select>
+                  </label>
                 </div>
                 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px">
                   <div style="flex:1;min-width:160px">
@@ -5390,8 +5413,8 @@ PAGES.items = async (el) => {
 
             <!-- Simultaneous Live Video Detection Viewport -->
             <div class="video-studio-viewport" style="margin-bottom:14px;background:#000;border:1px solid rgba(255,255,255,0.12);min-height:300px;position:relative">
-              <img id="videoLiveFrameImg" alt="Live Video Detection Stream" style="display:none;max-height:460px;max-width:100%;width:auto;height:auto;object-fit:contain;border-radius:6px;box-shadow:0 4px 20px rgba(0,0,0,0.8)">
-              <div id="videoLiveFramePlaceholder" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#94a3b8">
+              <img id="videoLiveFrameImg" alt="Live Video Detection Stream" ${activeVideoJob?.live_frame_url ? `src="/media?path=${encodeURIComponent(activeVideoJob.live_frame_url.split("?")[0])}&t=${Date.now()}"` : ""} style="display:${activeVideoJob?.live_frame_url ? "block" : "none"};max-height:460px;max-width:100%;width:auto;height:auto;object-fit:contain;border-radius:6px;box-shadow:0 4px 20px rgba(0,0,0,0.8)">
+              <div id="videoLiveFramePlaceholder" style="position:absolute;inset:0;display:${activeVideoJob?.live_frame_url ? "none" : "flex"};flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#94a3b8">
                 <div class="spinner" style="width:26px;height:26px;border-width:3px;border-color:#38bdf8;border-right-color:transparent"></div>
                 <span style="font-size:13px;font-weight:600">Streaming live video & object detections...</span>
               </div>
@@ -6040,6 +6063,8 @@ PAGES.items = async (el) => {
     const methodSelect = $("#videoDetectionMethod", body);
     const modelSelect = $("#videoModelSelect", body);
     const dirSelect = $("#videoDirectionSelect", body);
+    const countingModeSelect = $("#videoCountingModeSelect", body);
+    const strideSelect = $("#videoStrideSelect", body);
     const confSlider = $("#videoConfSlider", body);
     const confBadge = $("#videoConfBadge", body);
     const maskCheck = $("#videoClassMaskCheck", body);
@@ -6684,11 +6709,13 @@ PAGES.items = async (el) => {
         const confVal = confSlider ? parseFloat(confSlider.value) : null;
         const maskVal = maskCheck ? maskCheck.checked : null;
         const dirVal = dirSelect?.value || "both";
+        const countingModeVal = countingModeSelect?.value || "";
         const activeRoiState = videoLineEditorInstance?.roiValue ? videoLineEditorInstance.roiValue() : currentVideoRoi;
         const roiEnabledVal = Boolean(activeRoiState?.enabled);
         const roiStr = (roiEnabledVal && Array.isArray(activeRoiState.bounds) && activeRoiState.bounds.length === 4)
           ? activeRoiState.bounds.join(",")
           : "";
+        const strideVal = strideSelect?.value ? parseInt(strideSelect.value, 10) : null;
 
         if (!ref) {
           alert("Please enter a Delivery Reference Name.");
@@ -6711,6 +6738,14 @@ PAGES.items = async (el) => {
         activeDeliveryRef = ref;
         history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(ref)}`);
 
+        const liveImgEl = $("#videoLiveFrameImg", body);
+        const livePhEl = $("#videoLiveFramePlaceholder", body);
+        if (liveImgEl) {
+          liveImgEl.style.display = "none";
+          liveImgEl.removeAttribute("src");
+          delete liveImgEl.dataset.finalRef;
+        }
+        if (livePhEl) livePhEl.style.display = "flex";
         if (progSection) progSection.style.display = "block";
         if (completeNotice) completeNotice.style.display = "none";
         startBtn.disabled = true;
@@ -6742,6 +6777,8 @@ PAGES.items = async (el) => {
             if (modelIdVal) params.set("model_id", modelIdVal);
             if (confVal !== null && !Number.isNaN(confVal)) params.set("confidence_threshold", String(confVal));
             if (maskVal !== null) params.set("class_masking_enabled", maskVal ? "1" : "0");
+            if (countingModeVal) params.set("counting_mode", countingModeVal);
+            if (strideVal && !Number.isNaN(strideVal)) params.set("frame_stride", String(strideVal));
             const url = `/api/deliveries/upload_video?${params.toString()}`;
 
             const uploadRes = await new Promise((resolve, reject) => {
@@ -6790,6 +6827,8 @@ PAGES.items = async (el) => {
             if (modelIdVal) bodyPayload.model_id = modelIdVal;
             if (confVal !== null && !Number.isNaN(confVal)) bodyPayload.confidence_threshold = confVal;
             if (maskVal !== null) bodyPayload.class_masking_enabled = maskVal;
+            if (countingModeVal) bodyPayload.counting_mode = countingModeVal;
+            if (strideVal && !Number.isNaN(strideVal)) bodyPayload.frame_stride = strideVal;
 
             const startRes = await api("/api/deliveries/process_video", bodyPayload);
             if (!startRes.ok || !startRes.job) {
@@ -6803,7 +6842,7 @@ PAGES.items = async (el) => {
           history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(ref)}`);
           if (progTitle) progTitle.textContent = `Processing video with ${meta.label || build} (${ref})...`;
           startVideoJobPolling(jobId, ref);
-          deliveriesTab(body);
+          setTimeout(() => { if (lastDeliveriesBody === body) deliveriesTab(body); }, 350);
 
         } catch (err) {
           alert(`Error: ${err.message}`);
@@ -9817,13 +9856,19 @@ PAGES.benchmark = async (el) => {
 
       cachedVideos = videos;
 
-      $("#statModelsCount", el).textContent = models.length;
-      $("#statTrackersCount", el).textContent = trackers.length;
-      $("#statVideosCount", el).textContent = videos.length;
-      $("#statRunsCount", el).textContent = runs.length;
+      const statModelsEl = $("#statModelsCount", el);
+      if (!statModelsEl) return;
+      statModelsEl.textContent = models.length;
+      const statTrackersEl = $("#statTrackersCount", el);
+      if (statTrackersEl) statTrackersEl.textContent = trackers.length;
+      const statVideosEl = $("#statVideosCount", el);
+      if (statVideosEl) statVideosEl.textContent = videos.length;
+      const statRunsEl = $("#statRunsCount", el);
+      if (statRunsEl) statRunsEl.textContent = runs.length;
 
       // Populate Video Select
       const selVid = $("#selBenchmarkVideo", el);
+      if (!selVid) return;
       selVid.innerHTML = videos.map(v => `<option value="${v.video_id}">${v.filename} (${v.width}x${v.height}, ${v.duration_sec.toFixed(1)}s)</option>`).join("");
 
       if (selectVideoId) {
@@ -9832,12 +9877,14 @@ PAGES.benchmark = async (el) => {
 
       // Populate Model Select (object detection models + built-in Conveyor Motion Detector)
       const selMod = $("#selBenchmarkModel", el);
+      if (!selMod) return;
       const objModels = models.filter(m => m.capability === "object_detection");
       selMod.innerHTML = objModels.map(m => `<option value="${esc(m.model_id)}">${esc(m.display_name)} (${esc(m.capability)})</option>`).join("")
         + `<option value="conveyor_motion_assisted">Conveyor Motion Detector (MOG2 + Lab + Flow) (motion_analysis)</option>`;
 
       // Populate Tracker Select
       const selTrk = $("#selBenchmarkTracker", el);
+      if (!selTrk) return;
       selTrk.innerHTML = trackers.map(t => `<option value="${t.tracker_id}">${t.display_name}</option>`).join("");
 
       // Apply initial preset

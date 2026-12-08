@@ -113,6 +113,7 @@ BASE_AI_CONFIG: Dict[str, Any] = {
     },
     "counting": {
         "enabled": False,
+        "mode": "line",  # "line" | "roi_zone"
         "direction": "both",
         "min_hits_before_crossing": 3,
         "min_side_dwell": 1,
@@ -239,6 +240,7 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
                 "class_masking_enabled": True,
                 "conveyor_alias_fallback": True,
                 "target_classes": [
+                    "sack / bag", "box / package",
                     "cardboard box", "flat cardboard box", "shipping carton",
                     "package", "paper gift bag", "plastic bag", "suitcase",
                 ],
@@ -254,16 +256,16 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "roi": {"enabled": True, "mode": "rectangle", "bounds": [0.15, 0.12, 0.85, 0.88]},
             "tracking": {
                 "tracker_id": "hungarian_velocity",
-                "class_aware": True,
-                "high_threshold": 0.18,
-                "low_threshold": 0.08,
+                "class_aware": False,
+                "high_threshold": 0.12,
+                "low_threshold": 0.06,
                 "min_hits": 2,
-                "max_age_seconds": 0.8,
-                "iou_gate": 0.15,
+                "max_age_seconds": 0.9,
+                "iou_gate": 0.12,
                 "stationary_suppression_enabled": True,
                 "min_displacement_norm": 0.025,
             },
-            "counting": {"enabled": True, "direction": "both", "min_hits_before_crossing": 3, "min_side_dwell": 1},
+            "counting": {"enabled": True, "mode": "roi_zone", "direction": "both", "min_hits_before_crossing": 2, "min_side_dwell": 1},
             "motion": {"mode": "off"},
         },
     ),
@@ -286,6 +288,7 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
                 "class_masking_enabled": True,
                 "conveyor_alias_fallback": True,
                 "target_classes": [
+                    "sack / bag", "box / package",
                     "cardboard box", "flat cardboard box", "shipping carton",
                     "package", "paper gift bag", "plastic bag", "suitcase",
                 ],
@@ -298,7 +301,7 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "roi": {"enabled": False, "mode": "rectangle", "bounds": [0.15, 0.12, 0.85, 0.88]},
             "tracking": {
                 "tracker_id": "hungarian_velocity",
-                "class_aware": True,
+                "class_aware": False,
                 "high_threshold": 0.18,
                 "low_threshold": 0.08,
                 "min_hits": 2,

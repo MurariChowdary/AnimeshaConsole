@@ -171,11 +171,16 @@ class HybridConveyorDetector(ObjectDetectorProvider):
 
         for m_det in mot_res.detections:
             matched_idx = None
+            mcx, mcy = m_det.box.center
             for idx, a_det in enumerate(ai_items):
+                center_inside = (
+                    a_det.box.x1 <= mcx <= a_det.box.x2 and a_det.box.y1 <= mcy <= a_det.box.y2
+                )
                 if (
-                    m_det.box.iou(a_det.box) >= self.dedup_iou_threshold
-                    or m_det.box.containment_ratio(a_det.box) >= self.dedup_containment_threshold
-                    or a_det.box.containment_ratio(m_det.box) >= self.dedup_containment_threshold
+                    center_inside
+                    or m_det.box.iou(a_det.box) >= min(self.dedup_iou_threshold, 0.05)
+                    or m_det.box.containment_ratio(a_det.box) >= min(self.dedup_containment_threshold, 0.25)
+                    or a_det.box.containment_ratio(m_det.box) >= min(self.dedup_containment_threshold, 0.25)
                 ):
                     matched_idx = idx
                     break
@@ -196,7 +201,7 @@ class HybridConveyorDetector(ObjectDetectorProvider):
                     box=m_det.box,
                     class_id=99,
                     class_name="moving_item",
-                    confidence=m_det.confidence,
+                    confidence=min(float(m_det.confidence), 0.39),
                     metadata=meta,
                 )
             )
