@@ -380,6 +380,29 @@ def test_people_day_and_face_events_and_worker_tracker():
     assert [e.direction for e in evts] == ["IN", "OUT"], f"expected IN then OUT, got {evts}"
 
 
+    # Person sits stationary on couch (x=0.62) for 40s, then stands up, crosses to x=0.35 (IN), and returns to x=0.62 (OUT)
+    idle_points = [(float(k), 0.62) for k in range(0, 41, 1)]
+    walk_points = [(41.0, 0.56), (42.0, 0.35), (43.5, 0.44), (45.0, 0.62)]
+    evts = []
+    trk_s = HungarianVelocityTracker(high_threshold=0.3, min_hits_to_confirm=1, max_zero_iou_dist=0.45)
+    eng_s = DirectionalCountingEngine(
+        line=VirtualLine(0.5, 0.0, 0.5, 1.0, margin_norm=0.02),
+        stationary_suppression_enabled=True,
+        min_displacement_norm=0.03,
+        min_velocity_norm_per_sec=0.015,
+        min_hits_before_crossing=2,
+        in_direction_side=1,
+        allow_reverse_recross=True,
+        recross_cooldown_sec=1.0,
+    )
+    for t_val, cx in idle_points + walk_points:
+        det = Detection(BoundingBox(cx - 0.05, 0.2, cx + 0.05, 0.8), 0, "person", 0.9)
+        tracks = trk_s.update([det], timestamp=t_val)
+        assert len(tracks) == 1 and tracks[0].track_id == 1
+        evts.extend(eng_s.update(tracks, timestamp=t_val))
+    assert [e.direction for e in evts] == ["IN", "OUT"], f"idle-then-walk failed: {evts}"
+
+
 if __name__ == "__main__":
     test_catalog_and_delivery_presets_api()
     test_benchmark_models_api()

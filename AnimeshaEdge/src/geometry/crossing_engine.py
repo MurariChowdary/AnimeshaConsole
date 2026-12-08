@@ -70,6 +70,26 @@ class DirectionalCountingEngine:
         self.out_count = 0
         self.events.clear()
 
+    @staticmethod
+    def _recent_transit(track: TrackedObject, ts: float, window_sec: float = 6.0) -> tuple[float, float]:
+        """Measure spatial bounding span and active transit duration over the recent window."""
+        hist = track.history
+        if len(hist) < 2:
+            return track.total_displacement, track.active_duration_sec
+        cutoff = ts - window_sec
+        if track.counted_timestamp is not None:
+            # Evaluate return-trip motion cleanly from the prior crossing onward
+            cutoff = max(cutoff, float(track.counted_timestamp))
+        recent = [h for h in hist if h[0] >= cutoff]
+        if len(recent) < 2:
+            recent = hist[-min(4, len(hist)):]
+        xs = [h[1] for h in recent]
+        ys = [h[2] for h in recent]
+        # Bounding excursion span catches out-and-back trips without accumulating random stationary jitter
+        span = float(((max(xs) - min(xs)) ** 2 + (max(ys) - min(ys)) ** 2) ** 0.5)
+        dur = max(0.0, float(recent[-1][0] - recent[0][0]))
+        return span, dur
+
     def update(self, tracks: List[TrackedObject], timestamp: Optional[float] = None,
                frame_width: int = 1920, frame_height: int = 1080) -> List[CrossingEvent]:
         """
@@ -79,7 +99,24 @@ class DirectionalCountingEngine:
         new_crossings: List[CrossingEvent] = []
 
         for track in tracks:
-            # 1. Track-specific crossing gate:
+            # 1. Initialize origin side first so tracks idling on one side never stay side=None
+            cx, cy = track.center
+            curr_side = self.line.get_side(cx, cy)
+            if track.last_crossing_side in (None, 0):
+                origin = 0
+                for _, hx, hy in track.history:
+                    s = self.line.get_side(hx, hy)
+                    if s != 0:
+                        origin = s
+                        break
+                if origin == 0:
+                    check_pt = track.history[0] if track.history else (ts, cx, cy)
+                    first_d = self.line.signed_distance(check_pt[1], check_pt[2])
+                    if abs(first_d) >= 0.01:
+                        origin = -1 if first_d < 0 else 1
+                track.last_crossing_side = origin if origin != 0 else None
+
+            # 2. Track-specific crossing gate:
             # Conveyor mode counts each track once; doorway people counting allows
             # a continuous person track that later walks back across the line
             # (after recross_cooldown_sec) to trigger the opposite direction.
@@ -89,46 +126,23 @@ class DirectionalCountingEngine:
                 if track.counted_timestamp is not None and (ts - float(track.counted_timestamp)) < self.recross_cooldown_sec:
                     continue
 
-            # Must have minimum history
-            if track.hits < self.min_hits_before_crossing:
+            # Must have minimum history and known starting side
+            if track.hits < self.min_hits_before_crossing or track.last_crossing_side is None:
                 continue
 
-            # 2. User Safeguard 1: Configurable Stationary Suppression
+            # 3. User Safeguard 1: Configurable Stationary Suppression (recent-window aware)
             if self.stationary_suppression_enabled:
-                disp = track.total_displacement
-                dur = track.active_duration_sec
-                
+                recent_disp, recent_dur = self._recent_transit(track, ts)
+                disp = max(track.total_displacement, recent_disp)
+                dur = recent_dur if recent_dur > 0 else track.active_duration_sec
+
                 # Check displacement
                 if disp < self.min_displacement_norm:
-                    # Not enough spatial displacement to be a genuine transit
                     continue
-                
-                # Calculate velocity accounting for frame resolution and track history
-                if dur > 0:
-                    eff_velocity = disp / dur
-                    # Check velocity floor (slow-moving objects with consistent displacement are preserved)
-                    if eff_velocity < self.min_velocity_norm_per_sec and dur > 1.5:
-                        # Stalled or stationary object lingering indefinitely
-                        continue
 
-            # 3. Virtual Line Signed Distance and Margin Band Transition
-            cx, cy = track.center
-            curr_side = self.line.get_side(cx, cy)
-
-            # Initialize track's origin side from history; NEVER lock origin_side to 0 inside deadband
-            if track.last_crossing_side in (None, 0):
-                origin = 0
-                for _, hx, hy in track.history:
-                    s = self.line.get_side(hx, hy)
-                    if s != 0:
-                        origin = s
-                        break
-                if origin == 0 and track.history:
-                    first_d = self.line.signed_distance(track.history[0][1], track.history[0][2])
-                    if abs(first_d) >= 0.01:
-                        origin = -1 if first_d < 0 else 1
-                track.last_crossing_side = origin if origin != 0 else None
-                if track.last_crossing_side is None:
+                # Check velocity over the recent transit window so sitting idle first
+                # never suppresses a subsequent walk across the counting line.
+                if dur > 1.5 and (recent_disp / dur) < self.min_velocity_norm_per_sec:
                     continue
 
             # If current centroid is inside the band, allow clean cross if displacement confirms clear side flip
