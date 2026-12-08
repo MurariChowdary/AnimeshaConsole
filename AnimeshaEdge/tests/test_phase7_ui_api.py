@@ -302,6 +302,23 @@ def test_people_day_and_face_events_and_worker_tracker():
             assert f_staff["profile"]["kind"] == "staff"
             assert len(f_staff["events"]) == 1
             assert f_staff["events"][0]["direction"] == "out"
+
+            # Verify faces(days=1) falls back to historical saved crop when sighting today has image_path=NULL
+            from datetime import timedelta
+            from src.site_api import faces
+            old_ts = (now_local - timedelta(days=3)).isoformat(timespec="seconds")
+            conn.execute(
+                "INSERT INTO events (ts, camera_id, name, similarity, image_path) VALUES (?, ?, ?, ?, ?)",
+                (old_ts, "cam-door", "Unknown-099", 0.55, rel_crop),
+            )
+            conn.execute(
+                "INSERT INTO events (ts, camera_id, name, similarity, image_path) VALUES (?, ?, ?, ?, ?)",
+                (now_local.isoformat(timespec="seconds"), "cam-door", "Unknown-099", 0.0, None),
+            )
+            conn.commit()
+            today_faces = {f["name"]: f for f in faces(conn, lock, days=1.0)}
+            assert "Unknown-099" in today_faces
+            assert today_faces["Unknown-099"]["image"] == rel_crop
         finally:
             if conn is not None:
                 conn.close()

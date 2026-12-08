@@ -404,12 +404,17 @@ def faces(connection, lock, days: float = 1.0, limit: int = 300) -> list[dict]:
                  "       MAX(id) AS event_id "
                  "FROM events WHERE ts >= ? AND name != 'Unknown' GROUP BY name "
                  "ORDER BY last_seen DESC LIMIT ?", (since, limit))
-    # SQLite returns the bare column from the row that holds the MAX(), so this
-    # is each person's best-matching saved crop in the window.
-    pictures = {r["name"]: r["image_path"] for r in _rows(
+    # Prefer the best saved crop within the window, falling back to the face's
+    # historical crop (stranger crops are saved once when first discovered).
+    pictures_all = {r["name"]: r["image_path"] for r in _rows(
+        connection, lock,
+        "SELECT name, image_path, MAX(similarity) FROM events "
+        "WHERE image_path IS NOT NULL GROUP BY name")}
+    pictures_win = {r["name"]: r["image_path"] for r in _rows(
         connection, lock,
         "SELECT name, image_path, MAX(similarity) FROM events "
         "WHERE ts >= ? AND image_path IS NOT NULL GROUP BY name", (since,))}
+    pictures = {**pictures_all, **pictures_win}
     out = []
     for r in rows:
         name = r["name"]
