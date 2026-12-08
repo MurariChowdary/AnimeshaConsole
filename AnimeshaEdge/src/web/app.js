@@ -1577,7 +1577,7 @@ PAGES.live = async (el) => {
       connectStream();
     } else {
       const snapSrc = url(`/snapshot?slot=${encodeURIComponent(cam.slot)}&raw=1&t=${Date.now()}`);
-      const ed = lineEditor($("#liveLineEdMount", el), snapSrc, cam.line || { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: false }, (nl) => { lineDraft = nl; });
+      const ed = lineEditor($("#liveLineEdMount", el), snapSrc, cam.line || { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: false }, (nl) => { lineDraft = nl; }, { showDirection: true, independentRoi: false });
       $("#btnLiveSaveLine", el)?.addEventListener("click", async (e) => {
         const btn = e.currentTarget;
         const val = ed.value() || lineDraft;
@@ -2280,7 +2280,7 @@ function verdictBadge(v) {
 function lineEditor(container, imageSrc, initial, onChange, options = {}) {
 
   const independentRoi = Boolean(options && options.independentRoi);
-  const showDir = Boolean(options && options.showDirection);
+  const showDir = options?.showDirection !== false;
   let line = initial ? JSON.parse(JSON.stringify(initial)) : null;
   let roiState = independentRoi
     ? {
@@ -2399,21 +2399,37 @@ function lineEditor(container, imageSrc, initial, onChange, options = {}) {
 
     const drawCountingLineShape = (ln) => {
       const [x1, y1] = [ln.p1[0] * w, ln.p1[1] * h], [x2, y2] = [ln.p2[0] * w, ln.p2[1] * h];
-      let nx = (y2 - y1), ny = -(x2 - x1);
+      // Match Python VirtualLine normal: nx = -(y2 - y1), ny = (x2 - x1) points toward +1 (IN destination)
+      let nx = -(y2 - y1), ny = (x2 - x1);
       const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
       if (ln.flip) { nx = -nx; ny = -ny; }
-      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, arrow = Math.min(w, h) * 0.12;
-      const ax = mx + nx * arrow, ay = my + ny * arrow;
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, arrow = Math.min(w, h) * 0.14;
+      const axIn = mx + nx * arrow, ayIn = my + ny * arrow;
+      const axOut = mx - nx * arrow, ayOut = my - ny * arrow;
 
       s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fbbf24" stroke-width="${stroke}" stroke-linecap="round"/>`;
       s += `<circle cx="${x1}" cy="${y1}" r="${stroke * 2.2}" fill="#fbbf24"/><circle cx="${x2}" cy="${y2}" r="${stroke * 2.2}" fill="#fbbf24"/>`;
 
       if (showDir || ln.showDirection) {
-        s += `<line x1="${mx}" y1="${my}" x2="${ax}" y2="${ay}" stroke="#22c55e" stroke-width="${stroke}" marker-end="url(#ah)"/>`;
-        s += `<defs><marker id="ah" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="#22c55e"/></marker></defs>`;
-        const label = (x, yy, text, fill) => `<text x="${x}" y="${yy}" fill="${fill}" stroke="#0b1020" stroke-width="${stroke * 1.6}" paint-order="stroke" font-size="${stroke * 10}" font-weight="800" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${text}</text>`;
-        s += label(ax + nx * stroke * 8, ay + ny * stroke * 8, "IN", "#4ade80");
-        s += label(mx - nx * stroke * 11, my - ny * stroke * 11, "OUT", "#7dd3fc");
+        s += `<defs>
+          <marker id="ahIn" markerWidth="5" markerHeight="5" refX="3" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 z" fill="#4ade80"/></marker>
+          <marker id="ahOut" markerWidth="5" markerHeight="5" refX="3" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 z" fill="#38bdf8"/></marker>
+        </defs>`;
+        // IN arrow pointing from -1 side into +1 side (shifted slightly up along line tangent)
+        const tx = (x2 - x1) / (Math.hypot(x2 - x1, y2 - y1) || 1);
+        const ty = (y2 - y1) / (Math.hypot(x2 - x1, y2 - y1) || 1);
+        const off = stroke * 5.5;
+        const mInX = mx - tx * off, mInY = my - ty * off;
+        const mOutX = mx + tx * off, mOutY = my + ty * off;
+        s += `<line x1="${mInX - nx * arrow * 0.35}" y1="${mInY - ny * arrow * 0.35}" x2="${mInX + nx * arrow}" y2="${mInY + ny * arrow}" stroke="#4ade80" stroke-width="${stroke * 1.1}" marker-end="url(#ahIn)"/>`;
+        s += `<line x1="${mOutX + nx * arrow * 0.35}" y1="${mOutY + ny * arrow * 0.35}" x2="${mOutX - nx * arrow}" y2="${mOutY - ny * arrow}" stroke="#38bdf8" stroke-width="${stroke * 1.1}" marker-end="url(#ahOut)"/>`;
+        const pill = (cx, cy, text, fg, borderCol) => {
+          const pw = stroke * 15, ph = stroke * 7.5;
+          return `<rect x="${cx - pw / 2}" y="${cy - ph / 2}" width="${pw}" height="${ph}" rx="${stroke * 1.6}" fill="rgba(15,23,42,0.88)" stroke="${borderCol}" stroke-width="${stroke * 0.6}"/>` +
+            `<text x="${cx}" y="${cy + stroke * 0.4}" fill="${fg}" font-size="${stroke * 5.2}" font-weight="800" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${text}</text>`;
+        };
+        s += pill(axIn + nx * stroke * 10 - tx * off, ayIn + ny * stroke * 10 - ty * off, "IN", "#4ade80", "#22c55e");
+        s += pill(axOut - nx * stroke * 10 + tx * off, ayOut - ny * stroke * 10 + ty * off, "OUT", "#38bdf8", "#0ea5e9");
       }
     };
 
