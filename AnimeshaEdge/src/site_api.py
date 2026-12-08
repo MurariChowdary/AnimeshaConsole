@@ -2617,15 +2617,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         treg = TrackerRegistry()
         val = validate_ai_config(cam.ai_config or {}, mreg, treg, {p["preset_id"]: p for p in config.list_ai_presets()})
         svc_status = runner.status(slot)
-        live_telem = None
-        if svc_status.get("running") and svc_status.get("stream_port"):
-            try:
-                import urllib.request
-                with urllib.request.urlopen(f"http://127.0.0.1:{svc_status['stream_port']}/counts", timeout=0.6) as r:
-                    if r.status == 200:
-                        live_telem = json.loads(r.read().decode("utf-8"))
-            except Exception:
-                pass
+        live_telem = _fetch_worker_counts(svc_status.get("stream_port"), timeout=0.6) if svc_status.get("running") else None
         handler._json({
             "camera": cam.as_dict(),
             "ai_config": val["config"],
@@ -2635,6 +2627,38 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             "running_telemetry": live_telem,
             "validation": {"ok": val["ok"], "errors": val["errors"], "warnings": val["warnings"]},
             "resource_warning": runner.check_resource_budget(candidate_slot=slot),
+        })
+    elif route == "/api/cameras/live-counts":
+        from .console import camera_payload_with_status
+        slot = (one("slot") or "").strip()
+        cam = config.camera(slot) if slot else (config.cameras()[0] if config.cameras() else None)
+        if cam is None:
+            handler._fail(f"Camera {slot!r} not found", 404)
+            return True
+        svc_status = runner.status(cam.slot)
+        counts = _fetch_worker_counts(svc_status.get("stream_port"), timeout=0.8) if svc_status.get("running") else None
+        handler._json({
+            "camera": camera_payload_with_status(cam, runner),
+            "service": svc_status,
+            "running": bool(svc_status.get("running")),
+            "counts": counts or {
+                "slot": cam.slot,
+                "fps": 0.0,
+                "det_fps": 0.0,
+                "det_latency_ms": 0.0,
+                "raw_detections": 0,
+                "active_detections": 0,
+                "rejected_detections": 0,
+                "rejected_reasons": {},
+                "active_tracks": 0,
+                "tracks": [],
+                "in": 0,
+                "out": 0,
+                "total": 0,
+                "unique": 0,
+                "recent": [],
+                "init_error": None,
+            },
         })
     elif route == "/api/cameras/ai-config/export":
         slot = (one("slot") or "").strip()
@@ -3538,6 +3562,19 @@ def _describe_schedule(schedule: dict) -> str:
         days = ", ".join(names[d] for d in schedule["days"])
         return f"{schedule['start']}-{schedule['end']} ({days})"
     return "manual"
+
+
+def _fetch_worker_counts(port: int | None, timeout: float = 0.8) -> dict | None:
+    if not port:
+        return None
+    try:
+        import urllib.request
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/counts", timeout=timeout) as r:
+            if r.status == 200:
+                return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+    return None
 
 
 def overview(state: dict) -> dict:

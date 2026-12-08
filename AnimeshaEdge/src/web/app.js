@@ -394,7 +394,6 @@ const NAV = [
   { id: "reports", label: "Reports", icon: "chart" },
   { section: "Evaluation & Benchmarks" },
   { id: "benchmark", label: "AI Benchmark Lab", icon: "activity" },
-  { id: "test", label: "Test Mode", icon: "camera" },
 
   { section: "System" },
 
@@ -1191,42 +1190,450 @@ function kpi(ic, tone, label, value, meta) {
 // ================================================================== LIVE
 
 PAGES.live = async (el) => {
-
-  const initial = await api("/api/cameras");
-  const { cameras } = initial;
-  let lastConsoleId = initial.console_id || null;
+  const hashQ = new URLSearchParams(location.hash.split("?")[1] || "");
+  let activeSlot = hashQ.get("camera") || "";
+  let viewMode = "monitor"; // "monitor" | "grid"
+  let editingLine = false;
+  let lineDraft = null;
+  let timer = null;
+  let lastConsoleId = null;
   let serverDisconnected = false;
+  let lastKnownTotal = null;
+  let evDate = new Date().toISOString().slice(0, 10);
+  let evType = "crossings";
+  let evDir = "all";
+  let evExpr = "all";
+  let evQuery = "";
+  let cachedEventsRes = null;
 
-  if (!cameras.length) {
+  const stopPolling = () => {
+    if (timer) { try { timer(); } catch (_) {} timer = null; }
+    $$("img[data-live]", el).forEach((img) => { img.src = ""; });
+  };
 
-    el.innerHTML = `<div class="card">${emptyState("video", "No cameras yet", "Add a camera and its live picture will appear here.",
-
-      `<a class="btn primary" href="#/cameras?add=1">${icon("plus")}Add camera</a>`)}</div>`;
-
-    return;
-
-  }
-
-  el.innerHTML = `<div class="grid cams">${cameras.map((c) => cameraTile(c)).join("")}</div>`;
-
-  bindCameraTiles(el, cameras);
-
-  const stop = every(4000, async () => {
-    try {
-      const res = await api("/api/cameras");
-      const fresh = res.cameras || [];
-      const consoleRestarted = Boolean(lastConsoleId && res.console_id && res.console_id !== lastConsoleId);
-      const forceReconnect = serverDisconnected || consoleRestarted;
-      serverDisconnected = false;
-      if (res.console_id) lastConsoleId = res.console_id;
-      fresh.forEach((c) => updateTileStatus(el, c, forceReconnect));
-    } catch (_) {
-      serverDisconnected = true;
+  const renderEventsSection = (cam) => {
+    const host = $("#liveEventsHost", el);
+    if (!host) return;
+    if ((cam?.purpose || "") === "conveyor_counting" || cam?.role === "belt") {
+      const items = (cachedEventsRes?.items || []).filter((it) => {
+        if (evDir !== "all" && (it.direction || "") !== evDir) return false;
+        if (evQuery.trim()) {
+          const ql = evQuery.trim().toLowerCase();
+          const hay = `${it.tag || it.label || ""} #${it.track_id ?? ""} ${it.ref || ""} ${it.ts || ""}`.toLowerCase();
+          if (!hay.includes(ql)) return false;
+        }
+        return true;
+      });
+      const gallery = items.filter((it) => it.image).map((it, idx) => ({
+        src: it.image,
+        label: `#${idx + 1} · ${it.tag || it.label || "Item"} (${(it.direction || "in").toUpperCase()})`,
+        sub: `${it.ts ? new Date(it.ts).toLocaleString("en-IN") : ""} · ${cam.label || cam.slot}`,
+      }));
+      host.innerHTML = `<div class="table-wrap"><table class="table">
+        <thead><tr><th>#</th><th>Snapshot</th><th>Time</th><th>Track</th><th>Item / Tag</th><th>Direction</th><th>Delivery</th><th style="text-align:right">View</th></tr></thead>
+        <tbody>${items.slice(0, 50).map((it, idx) => `<tr>
+          <td class="font-mono text-muted"><b>#${idx + 1}</b></td>
+          <td>${it.image ? `<img class="item-snap-thumb" src="${media(it.image)}" data-live-zoom="${esc(it.image)}" loading="lazy" onerror="this.style.visibility='hidden'">` : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("box")}</div>`}</td>
+          <td style="white-space:nowrap">${it.ts ? new Date(it.ts).toLocaleTimeString("en-IN") : "—"}</td>
+          <td class="font-mono text-muted">${it.track_id != null ? `#${it.track_id}` : "—"}</td>
+          <td><b>${esc(it.tag || it.label || "Item")}</b></td>
+          <td><span class="badge ${it.direction === "out" ? "info" : "ok"}">${(it.direction || "in").toUpperCase()}</span></td>
+          <td class="font-mono small">${esc(it.ref || "—")}</td>
+          <td style="text-align:right">${it.image ? `<button class="btn sm icon-only ghost" data-live-zoom="${esc(it.image)}">${icon("expand")}</button>` : ""}</td>
+        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No captured items for this camera yet.</td></tr>`}</tbody>
+      </table></div>`;
+      $$("[data-live-zoom]", host).forEach((z) => z.onclick = () => {
+        const src = z.dataset.liveZoom;
+        const idx = Math.max(0, gallery.findIndex((g) => g.src === src));
+        openImageViewer({ images: gallery.length ? gallery : [{ src }], initialIndex: idx, title: `Captured Items · ${cam.label || cam.slot}` });
+      });
+      return;
     }
-  });
 
-  return () => { stop(); $$("img[data-live]", el).forEach((img) => { img.src = ""; }); };
+    const rawAll = cachedEventsRes?.events || [];
+    const availExpr = cachedEventsRes?.available_expressions || [];
+    const exprCounts = cachedEventsRes?.expressions_summary || {};
+    const exprSel = $("#liveEvExprFilter", el);
+    if (exprSel) {
+      const prev = evExpr;
+      exprSel.innerHTML = `<option value="all">All expressions</option>` + availExpr.map((ex) =>
+        `<option value="${esc(ex)}" ${prev === ex ? "selected" : ""}>${esc(ex)} (${exprCounts[ex] || 0})</option>`
+      ).join("");
+    }
+    const filtered = rawAll.filter((ev) => {
+      if (evType !== "all" && (evType === "sightings" ? ev.event_kind !== "sighting" : ev.event_kind !== "crossing")) return false;
+      if (evDir !== "all" && (ev.direction || "") !== evDir) return false;
+      if (evExpr !== "all" && (ev.expression || "").toLowerCase() !== evExpr.toLowerCase()) return false;
+      if (evQuery.trim()) {
+        const ql = evQuery.trim().toLowerCase();
+        const hay = `${ev.display_name || ""} ${ev.matched_face || ""} ${ev.expression || ""} #${ev.track_id ?? ""} ${ev.ts || ""}`.toLowerCase();
+        if (!hay.includes(ql)) return false;
+      }
+      return true;
+    });
+    const visible = filtered.slice(0, 60);
+    const gallery = visible.filter((e) => e.snapshot).map((e, i) => ({
+      src: e.snapshot,
+      label: `#${e.event_no || i + 1} · ${e.display_name || "Visitor"}${e.direction ? ` (${e.direction.toUpperCase()})` : ""}`,
+      sub: `${e.ts ? new Date(e.ts).toLocaleString("en-IN") : ""}${e.expression ? ` · ${e.expression}` : ""}`,
+    }));
+    const countBadge = $("#liveEventsCount", el);
+    if (countBadge) countBadge.textContent = `${filtered.length} event${filtered.length === 1 ? "" : "s"}`;
 
+    host.innerHTML = `<div class="table-wrap"><table class="table">
+      <thead><tr>
+        <th style="width:44px">#</th><th style="width:68px">Snapshot</th><th>Time</th><th>Track</th>
+        <th>Person / Identity</th><th>Role</th><th>Direction</th><th style="text-align:right">View</th>
+      </tr></thead>
+      <tbody>${visible.map((ev, idx) => `<tr>
+        <td class="font-mono text-muted"><b>#${ev.event_no || (idx + 1)}</b></td>
+        <td>${ev.snapshot
+          ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-live-zoom="${esc(ev.snapshot)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">`
+          : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
+        <td style="white-space:nowrap"><div><b>${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : "—"}</b></div><div class="sub small">${ev.provisional ? "Provisional" : (ev.event_kind === "sighting" ? "Face sighting" : "Line crossing")}</div></td>
+        <td class="font-mono text-muted">${ev.track_id != null ? `#${ev.track_id}` : "—"}</td>
+        <td><div style="font-weight:700">${esc(ev.display_name || "Visitor")} ${ev.expression ? `<span class="badge sm ghost">${esc(ev.expression)}${ev.expression_score != null ? ` ${Math.round(ev.expression_score * 100)}%` : ""}</span>` : ""}</div>${ev.matched_face ? `<div class="sub small"><a href="#/people?tab=faces&face=${encodeURIComponent(ev.matched_face)}" class="link">Inspect ${esc(ev.matched_face)} →</a></div>` : ""}</td>
+        <td>${ev.kind === "staff" ? `<span class="badge brand">Staff</span>` : `<span class="badge info">Visitor</span>`}</td>
+        <td>${ev.direction === "in" ? `<span class="badge ok">${icon("in")}IN</span>` : (ev.direction === "out" ? `<span class="badge info">${icon("out")}OUT</span>` : `<span class="badge ghost">—</span>`)}</td>
+        <td style="text-align:right">${ev.snapshot ? `<button class="btn sm icon-only ghost" data-live-zoom="${esc(ev.snapshot)}" title="View snapshot">${icon("expand")}</button>` : ""}</td>
+      </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No captured events on ${esc(evDate)} matching filters.</td></tr>`}</tbody>
+    </table></div>`;
+    $$("[data-live-zoom]", host).forEach((z) => z.onclick = () => {
+      const src = z.dataset.liveZoom;
+      const idx = Math.max(0, gallery.findIndex((g) => g.src === src));
+      openImageViewer({ images: gallery.length ? gallery : [{ src }], initialIndex: idx, title: `Captured Events · ${cam.label || cam.slot}`, sub: evDate });
+    });
+  };
+
+  const loadEventsForCam = async (cam) => {
+    if (!cam) return;
+    try {
+      if ((cam.purpose || "") === "conveyor_counting" || cam.role === "belt") {
+        const res = await api("/api/items/recent?limit=100");
+        cachedEventsRes = { items: (res.items || []).filter((it) => !it.camera || it.camera === cam.slot) };
+      } else {
+        cachedEventsRes = await api(`/api/people/day_events?day=${encodeURIComponent(evDate)}&camera=${encodeURIComponent(cam.slot)}&type=all`);
+      }
+      renderEventsSection(cam);
+    } catch (_) { }
+  };
+
+  const applyCountsUI = (data, cam) => {
+    const c = data?.counts || {};
+    const running = Boolean(data?.running);
+    const statUnique = $("#liveStatUnique", el);
+    const statTotal = $("#liveStatTotal", el);
+    const statIn = $("#liveStatIn", el);
+    const statOut = $("#liveStatOut", el);
+    const statActive = $("#liveStatActive", el);
+    const fpsBadge = $("#liveFpsBadge", el);
+    const detFpsBadge = $("#liveDetFpsBadge", el);
+    const rawEl = $("#liveStageRaw", el);
+    const accEl = $("#liveStageAcc", el);
+    const rejEl = $("#liveStageRej", el);
+    const reasonsEl = $("#liveStageReasons", el);
+    const errEl = $("#liveStageError", el);
+    const tracksBadge = $("#liveTracksBadge", el);
+    const tracksList = $("#liveTracksList", el);
+
+    const daySum = cachedEventsRes?.summary || {};
+    if (statTotal) statTotal.textContent = num(daySum.total ?? c.total ?? 0);
+    if (statUnique) statUnique.textContent = num(daySum.unique_faces ?? c.unique ?? 0);
+    if (statIn) statIn.textContent = num(c.in ?? 0);
+    if (statOut) statOut.textContent = num(c.out ?? 0);
+    if (statActive) statActive.textContent = num(c.active_tracks ?? 0);
+    if (fpsBadge) fpsBadge.textContent = `${(c.fps || 0).toFixed(1)} FPS${c.model_id ? ` · ${c.model_id}` : ""}`;
+    if (detFpsBadge) detFpsBadge.textContent = `${(c.det_fps || 0).toFixed(1)} fps${c.det_latency_ms ? ` (${Math.round(c.det_latency_ms)} ms)` : ""}`;
+    if (rawEl) rawEl.textContent = num(c.raw_detections ?? 0);
+    if (accEl) accEl.textContent = num(c.active_detections ?? 0);
+    if (rejEl) rejEl.textContent = num(c.rejected_detections ?? 0);
+    if (reasonsEl) {
+      const rr = c.rejected_reasons || {};
+      const parts = Object.entries(rr).filter(([, v]) => v > 0).map(([k, v]) => `${k.replace("rejected_", "")}: ${v}`);
+      reasonsEl.textContent = parts.length ? `Filtered out: ${parts.join(", ")}` : "Filtered out: none";
+    }
+    if (errEl) {
+      if (c.init_error) { errEl.style.display = "block"; errEl.textContent = c.init_error; }
+      else { errEl.style.display = "none"; }
+    }
+    const trks = c.tracks || [];
+    if (tracksBadge) tracksBadge.textContent = `${trks.length} live`;
+    if (tracksList) {
+      tracksList.innerHTML = trks.length
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>Track</th><th>Class</th><th class="num">Conf</th><th class="num">Hits</th><th>Side</th></tr></thead><tbody>${trks.map((t) =>
+          `<tr><td class="font-mono"><b>#${t.track_id}</b></td><td>${esc(t.label)}</td><td class="num">${Math.round((t.score || 0) * 100)}%</td><td class="num">${num(t.hits || 0)}</td><td><span class="badge sm ghost">${esc(t.side || "—")}</span></td></tr>`
+        ).join("")}</tbody></table></div>`
+        : `<div class="empty muted small" style="padding:20px;text-align:center">${running ? "No active objects currently tracked in stream." : "Start the camera to view live AI tracks."}</div>`;
+    }
+
+    if (lastKnownTotal !== null && (c.total ?? 0) !== lastKnownTotal) {
+      loadEventsForCam(cam);
+    }
+    lastKnownTotal = c.total ?? 0;
+  };
+
+  const render = async () => {
+    stopPolling();
+    const initial = await api("/api/cameras");
+    const cameras = initial.cameras || [];
+    if (initial.console_id) lastConsoleId = initial.console_id;
+
+    if (!cameras.length) {
+      el.innerHTML = `<div class="card">${emptyState("video", "No cameras yet", "Add a camera and its live AI monitor will appear here.",
+        `<a class="btn primary" href="#/cameras?add=1">${icon("plus")}Add camera</a>`)}</div>`;
+      return;
+    }
+
+    if (viewMode === "grid") {
+      el.innerHTML = `<div class="page-head"><div><h1>Live view</h1><div class="page-sub">All configured cameras on this console</div></div>
+        <div class="right row" style="gap:8px"><button class="btn sm primary" id="btnSwitchMonitor">${icon("video")}Focused AI Monitor</button></div></div>
+        <div class="grid cams">${cameras.map((c) => cameraTile(c)).join("")}</div>`;
+      $("#btnSwitchMonitor", el).onclick = () => { viewMode = "monitor"; render(); };
+      bindCameraTiles(el, cameras);
+      timer = every(4000, async () => {
+        try {
+          const res = await api("/api/cameras");
+          const fresh = res.cameras || [];
+          const consoleRestarted = Boolean(lastConsoleId && res.console_id && res.console_id !== lastConsoleId);
+          const forceReconnect = serverDisconnected || consoleRestarted;
+          serverDisconnected = false;
+          if (res.console_id) lastConsoleId = res.console_id;
+          fresh.forEach((c) => updateTileStatus(el, c, forceReconnect));
+        } catch (_) { serverDisconnected = true; }
+      });
+      return;
+    }
+
+    if (!activeSlot || !cameras.some((c) => c.slot === activeSlot)) {
+      const runningCam = cameras.find((c) => (c.service || {}).running);
+      activeSlot = (runningCam || cameras[0]).slot;
+    }
+    const cam = cameras.find((c) => c.slot === activeSlot) || cameras[0];
+    const svc = cam.service || {};
+    const isRunning = Boolean(svc.running);
+    const aiCfg = cam.ai_config || {};
+    const modelId = aiCfg?.model?.model_id || (cam.ai_runtime_state?.loaded_model_id) || "default";
+    const purposeLabel = aiCfg?.purpose || cam.purpose || ROLES[cam.role]?.name || cam.role;
+
+    el.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>Live view</h1>
+          <div class="page-sub">${esc(cam.label || cam.slot)} · ${esc(purposeLabel)} · <span class="font-mono">${esc(modelId)}</span></div>
+        </div>
+        <div class="row gap wrap" style="justify-content:flex-end;align-items:center">
+          <label class="row gap-xs muted small">
+            <span>Camera:</span>
+            <select id="liveCamSelect" class="input sm">
+              ${cameras.map((c) => `<option value="${esc(c.slot)}" ${c.slot === cam.slot ? "selected" : ""}>${esc(c.label || c.slot)}</option>`).join("")}
+            </select>
+          </label>
+          <span class="badge ${isRunning ? "green" : "muted"}">${isRunning ? "● Running" : "○ Stopped"}</span>
+          <button id="btnLiveToggle" class="btn sm ${isRunning ? "danger" : "primary"}">${isRunning ? icon("stop") + "Stop" : icon("play") + "Start"}</button>
+          <button id="btnLiveLineToggle" class="btn sm">${icon("sliders")}${editingLine ? "View Stream" : "Adjust Line"}</button>
+          <button id="btnLiveSettings" class="btn sm">${icon("settings")}Camera Settings</button>
+          ${cameras.length > 1 ? `<button id="btnLiveAllGrid" class="btn sm ghost">All Cameras (${cameras.length})</button>` : ""}
+        </div>
+      </div>
+
+      <div class="grid-test" style="display:grid;grid-template-columns:1.5fr 1fr;gap:20px;margin-top:16px">
+        <div class="card">
+          <div class="card-head">
+            <h2>Camera Feed &amp; AI Tracking</h2>
+            <div class="row gap-xs" style="align-items:center">
+              <span id="liveFpsBadge" class="badge glass">0.0 FPS</span>
+              <button type="button" id="btnLiveExpand" class="btn sm icon-only ghost" title="Full screen">${icon("expand")}</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="liveVideoArea" style="position:relative;background:#000;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center">
+              ${(isRunning && !editingLine)
+                ? `<img id="liveMainImg" data-live="${esc(cam.slot)}" style="width:100%;height:auto;display:block" alt="Live Camera Stream">
+                   <div id="liveStreamOverlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(15,23,42,0.82);color:#fff;z-index:2;padding:20px;text-align:center;gap:10px">
+                     <div class="spinner" style="width:32px;height:32px;border:3px solid rgba(255,255,255,0.15);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div>
+                     <div id="liveStreamStatusText" style="font-size:13.5px;font-weight:600;color:#93c5fd">Connecting to ${esc(cam.label || cam.slot)}…</div>
+                     <button type="button" id="btnLiveRetry" class="btn sm ghost">${icon("refresh")} Reconnect</button>
+                   </div>`
+                : `<div id="liveLineEdMount" style="width:100%"></div>`}
+            </div>
+            ${(editingLine || !isRunning) ? `
+              <div class="row" style="margin-top:12px;gap:8px">
+                <span class="small muted">Click/drag two points on the frame to set the virtual crossing line.</span>
+                <span class="right"></span>
+                <button id="btnLiveSaveLine" class="btn sm primary">Save Line &amp; Apply</button>
+              </div>` : `
+              <div class="small muted" style="margin-top:8px">
+                Connected directly to live worker telemetry (<span class="font-mono">${esc(cam.slot)}</span> · ${esc(cam.resolved_ip || cam.host || cam.mac || "auto")}). Use <b>Camera Settings</b> above to adjust model, confidence, thresholds, or schedule.
+              </div>`}
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="card stat-card" style="padding:16px;background:rgba(16,185,129,0.08);border-color:rgba(16,185,129,0.3)">
+              <div class="small muted">TODAY CROSSINGS</div>
+              <div id="liveStatTotal" style="font-size:36px;font-weight:700;color:#34d399;margin-top:4px">0</div>
+              <div class="small muted">Recorded on ${esc(evDate)}</div>
+            </div>
+            <div class="card stat-card" style="padding:16px;background:rgba(79,70,229,0.08);border-color:rgba(79,70,229,0.3)">
+              <div class="small muted">UNIQUE FACES TODAY</div>
+              <div id="liveStatUnique" style="font-size:36px;font-weight:700;color:#818cf8;margin-top:4px">0</div>
+              <div class="small muted">Session total: <span id="liveStatActive">0</span> active</div>
+            </div>
+          </div>
+
+          <div class="grid-2" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+            <div class="card" style="padding:12px 16px">
+              <div class="small muted">SESSION IN (A &rarr; B)</div>
+              <div id="liveStatIn" style="font-size:24px;font-weight:700;color:#4ade80;margin-top:2px">0</div>
+            </div>
+            <div class="card" style="padding:12px 16px">
+              <div class="small muted">SESSION OUT (B &rarr; A)</div>
+              <div id="liveStatOut" style="font-size:24px;font-weight:700;color:#38bdf8;margin-top:2px">0</div>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px 16px">
+            <div class="row">
+              <span class="muted small">Detection Rate:</span>
+              <span id="liveDetFpsBadge" class="badge glass" style="margin-left:6px">0.0 fps</span>
+              <span class="right"></span>
+              <span class="small muted">${esc(modelId)}</span>
+            </div>
+            <div class="ai-stage-grid" style="margin-top:12px">
+              <div class="ai-stage-box"><div class="k">Raw Detections</div><div class="v" id="liveStageRaw" style="color:#93c5fd">0</div></div>
+              <div class="ai-stage-box"><div class="k">Accepted</div><div class="v" id="liveStageAcc" style="color:#4ade80">0</div></div>
+              <div class="ai-stage-box"><div class="k">Rejected</div><div class="v" id="liveStageRej" style="color:#fbbf24">0</div></div>
+            </div>
+            <div id="liveStageReasons" class="small muted" style="margin-top:8px">Filtered out: none</div>
+            <div id="liveStageError" class="callout bad" style="display:none;margin-top:8px;padding:8px 10px"></div>
+          </div>
+
+          <div class="card" style="flex:1">
+            <div class="card-head">
+              <h2>Active Stream Tracks</h2>
+              <span id="liveTracksBadge" class="badge cyan" style="font-size:11px">0 live</span>
+            </div>
+            <div class="card-body" style="padding:0">
+              <div id="liveTracksList" style="max-height:220px;overflow-y:auto">
+                <div class="empty muted small" style="padding:20px;text-align:center">Connecting to live tracker…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:24px">
+        <div class="card-head" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h2>Captured Crossing &amp; Detection Events</h2>
+            <span class="sub">Linked directly to <span class="font-mono">${esc(cam.slot)}</span> persisted logs · <span id="liveEventsCount">loading…</span></span>
+          </div>
+          <div class="right row wrap" style="gap:8px;align-items:center">
+            <input type="date" id="liveEvDate" class="input sm" value="${esc(evDate)}" style="width:auto">
+            ${(cam.purpose || "") !== "conveyor_counting" && cam.role !== "belt" ? `
+              <div class="segmented" id="liveEvTypeSeg">
+                <button class="${evType === "crossings" ? "on" : ""}" data-type="crossings">Crossings</button>
+                <button class="${evType === "sightings" ? "on" : ""}" data-type="sightings">Sightings</button>
+                <button class="${evType === "all" ? "on" : ""}" data-type="all">All</button>
+              </div>` : ""}
+            <div class="segmented" id="liveEvDirSeg">
+              <button class="${evDir === "all" ? "on" : ""}" data-dir="all">All Dir</button>
+              <button class="${evDir === "in" ? "on" : ""}" data-dir="in">IN</button>
+              <button class="${evDir === "out" ? "on" : ""}" data-dir="out">OUT</button>
+            </div>
+            ${(cam.purpose || "") !== "conveyor_counting" && cam.role !== "belt" ? `
+              <select id="liveEvExprFilter" class="input sm" style="width:auto;min-width:140px"><option value="all">All expressions</option></select>` : ""}
+            <input id="liveEvSearch" class="input sm" type="search" placeholder="Search person, track…" value="${esc(evQuery)}" style="width:170px">
+            <button class="btn sm" id="btnLiveEvRefresh">${icon("refresh")}Refresh</button>
+          </div>
+        </div>
+        <div id="liveEventsHost"></div>
+      </div>
+    `;
+
+    // Stream / Line bindings
+    if (isRunning && !editingLine) {
+      const img = $("#liveMainImg", el);
+      const overlay = $("#liveStreamOverlay", el);
+      const statusTxt = $("#liveStreamStatusText", el);
+      let retryTimer = null;
+      const connectStream = () => {
+        if (!img || !img.isConnected) return;
+        if (overlay) overlay.style.display = "flex";
+        feed(img, cam.slot);
+      };
+      img.onload = () => {
+        if (overlay) overlay.style.display = "none";
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      };
+      img.onerror = () => {
+        if (!img.isConnected) return;
+        if (overlay) overlay.style.display = "flex";
+        if (statusTxt) statusTxt.textContent = "Reconnecting to camera stream…";
+        if (!retryTimer) retryTimer = setTimeout(() => { retryTimer = null; connectStream(); }, 2500);
+      };
+      $("#btnLiveRetry", el)?.addEventListener("click", connectStream);
+      connectStream();
+    } else {
+      const snapSrc = url(`/snapshot?slot=${encodeURIComponent(cam.slot)}&raw=1&t=${Date.now()}`);
+      const ed = lineEditor($("#liveLineEdMount", el), snapSrc, cam.line || { p1: [0.5, 0.05], p2: [0.5, 0.95], flip: false }, (nl) => { lineDraft = nl; });
+      $("#btnLiveSaveLine", el)?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        const val = ed.value() || lineDraft;
+        busy(btn, true, "Saving");
+        try {
+          await api("/api/cameras/line", { slot: cam.slot, line: val });
+          toast("Virtual line saved & applied to camera");
+          editingLine = false;
+          render();
+        } catch (err) { toast(err.message, "bad"); }
+        busy(btn, false);
+      });
+    }
+
+    // Header actions
+    $("#liveCamSelect", el).onchange = (e) => { activeSlot = e.target.value; lastKnownTotal = null; editingLine = false; render(); };
+    $("#btnLiveAllGrid", el)?.addEventListener("click", () => { viewMode = "grid"; render(); });
+    $("#btnLiveLineToggle", el).onclick = () => { editingLine = !editingLine; render(); };
+    $("#btnLiveSettings", el).onclick = () => editCamera(cam, render);
+    $("#btnLiveExpand", el).onclick = () => {
+      const d = openDrawer({ title: esc(cam.label || cam.slot), sub: esc(purposeLabel), body: `<div class="feed" style="border-radius:12px"><img data-full></div>` });
+      d.el.style.width = "min(1200px, 100vw)";
+      feed($("img[data-full]", d.el), cam.slot);
+    };
+    $("#btnLiveToggle", el).onclick = async (e) => {
+      const btn = e.currentTarget;
+      busy(btn, true, isRunning ? "Stopping" : "Starting");
+      try {
+        const r = await api(`/api/cameras/${isRunning ? "stop" : "start"}`, { slot: cam.slot });
+        if (!isRunning && r.started === false) toast(r.error || "Camera did not start", "bad");
+        else toast(`${cam.label || cam.slot} ${isRunning ? "stopped" : "started"}`);
+      } catch (err) { toast(err.message, "bad"); }
+      render();
+    };
+
+    // Event filters
+    $("#liveEvDate", el).onchange = (e) => { evDate = e.target.value || new Date().toISOString().slice(0, 10); loadEventsForCam(cam); };
+    $$("#liveEvTypeSeg [data-type]", el).forEach((b) => b.onclick = () => { evType = b.dataset.type; $$("#liveEvTypeSeg button", el).forEach((x) => x.classList.toggle("on", x === b)); renderEventsSection(cam); });
+    $$("#liveEvDirSeg [data-dir]", el).forEach((b) => b.onclick = () => { evDir = b.dataset.dir; $$("#liveEvDirSeg button", el).forEach((x) => x.classList.toggle("on", x === b)); renderEventsSection(cam); });
+    $("#liveEvExprFilter", el)?.addEventListener("change", (e) => { evExpr = e.target.value; renderEventsSection(cam); });
+    $("#liveEvSearch", el).oninput = (e) => { evQuery = e.target.value; renderEventsSection(cam); };
+    $("#btnLiveEvRefresh", el).onclick = () => loadEventsForCam(cam);
+
+    await loadEventsForCam(cam);
+    const pollCounts = async () => {
+      try {
+        const res = await api(`/api/cameras/live-counts?slot=${encodeURIComponent(cam.slot)}`);
+        applyCountsUI(res, cam);
+      } catch (_) { }
+    };
+    await pollCounts();
+    timer = every(2000, pollCounts);
+  };
+
+  await render();
+  return stopPolling;
 };
 
 function cameraTile(c) {
@@ -1877,12 +2284,12 @@ function lineEditor(container, imageSrc, initial, onChange, options = {}) {
   let line = initial ? JSON.parse(JSON.stringify(initial)) : null;
   let roiState = independentRoi
     ? {
-        enabled: Boolean(options.roi && options.roi.enabled),
-        mode: "rectangle",
-        bounds: (options.roi && Array.isArray(options.roi.bounds) && options.roi.bounds.length === 4)
-          ? options.roi.bounds.map((v) => +Number(v).toFixed(4))
-          : [0.15, 0.12, 0.85, 0.88],
-      }
+      enabled: Boolean(options.roi && options.roi.enabled),
+      mode: "rectangle",
+      bounds: (options.roi && Array.isArray(options.roi.bounds) && options.roi.bounds.length === 4)
+        ? options.roi.bounds.map((v) => +Number(v).toFixed(4))
+        : [0.15, 0.12, 0.85, 0.88],
+    }
     : null;
   if (independentRoi && line && line.mode === "roi") {
     roiState.enabled = true;
@@ -2499,7 +2906,7 @@ function editCamera(c, onDone) {
                 <h3 style="margin:0;font-size:15px">A. Basic Configuration</h3>
                 <div class="small muted">Choose what this camera monitors. Relevant AI presets, models, and target items adjust automatically.</div>
               </div>
-              <button type="button" class="btn sm ghost" id="btnAiOpenTestMode">${icon("play")} Test in Test Mode</button>
+              <button type="button" class="btn sm ghost" id="btnAiOpenTestMode">${icon("video")} Open Live View</button>
             </div>
 
             <!-- 1. Camera Purpose -->
@@ -2950,11 +3357,8 @@ function editCamera(c, onDone) {
       });
 
       $("#btnAiOpenTestMode", body)?.addEventListener("click", async () => {
-        try {
-          await api("/api/test/load-camera-config", { slot: c.slot });
-        } catch (_) { }
         d.close();
-        location.hash = `#/test?camera=${encodeURIComponent(c.slot)}`;
+        location.hash = `#/live?camera=${encodeURIComponent(c.slot)}`;
       });
 
       // Advanced accordion bindings
@@ -3469,12 +3873,12 @@ PAGES.people = async (el) => {
     if (!items.length) return `<div class="muted" style="padding:20px;text-align:center">${esc(emptyMsg)}</div>`;
     return `<div class="grid" style="grid-template-columns:repeat(auto-fill, minmax(260px, 1fr));gap:16px">
       ${items.map((ev, idx) => {
-        const no = ev.event_no || (idx + 1);
-        const titleName = ev.display_name || ev.name || "Visitor";
-        const dirBadge = ev.direction
-          ? `<span class="badge sm ${ev.direction === "in" ? "ok" : "info"}">${ev.direction.toUpperCase()}</span>`
-          : `<span class="badge sm ghost">${ev.event_kind === "sighting" ? "SIGHTING" : "EVENT"}</span>`;
-        return `<div class="grid-report-tile">
+      const no = ev.event_no || (idx + 1);
+      const titleName = ev.display_name || ev.name || "Visitor";
+      const dirBadge = ev.direction
+        ? `<span class="badge sm ${ev.direction === "in" ? "ok" : "info"}">${ev.direction.toUpperCase()}</span>`
+        : `<span class="badge sm ghost">${ev.event_kind === "sighting" ? "SIGHTING" : "EVENT"}</span>`;
+      return `<div class="grid-report-tile">
           <div class="grid-report-header">
             <div class="title"><span>#${no} ${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : ""}</span>${dirBadge}</div>
             <div class="subtitle">${esc(titleName)} · ${esc(ev.camera_id || "")}</div>
@@ -3487,7 +3891,7 @@ PAGES.people = async (el) => {
             <span>${ev.track_id != null ? `Track #${ev.track_id}` : (ev.ts ? new Date(ev.ts).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "")}</span>
           </div>
         </div>`;
-      }).join("")}
+    }).join("")}
     </div>`;
   };
 
@@ -3605,8 +4009,8 @@ PAGES.people = async (el) => {
             <tbody>${subFiltered.map((ev, idx) => `<tr>
               <td class="font-mono text-muted"><b>#${ev.event_no || (idx + 1)}</b></td>
               <td>${ev.snapshot
-                ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-zoom-src="${esc(ev.snapshot)}" data-zoom-title="#${ev.event_no || (idx + 1)} · ${esc(ev.display_name)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">`
-                : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
+              ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-zoom-src="${esc(ev.snapshot)}" data-zoom-title="#${ev.event_no || (idx + 1)} · ${esc(ev.display_name)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">`
+              : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
               <td style="white-space:nowrap"><div><b>${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : "—"}</b></div><div class="sub small">${ev.provisional ? "Provisional" : (ev.event_kind === "sighting" ? "Face sighting" : "Line crossing")}</div></td>
               <td class="font-mono text-muted">${ev.track_id != null ? `#${ev.track_id}` : "—"}</td>
               <td><div style="font-weight:700">${esc(ev.display_name || "Visitor")} ${exprBadge(ev.expression, ev.expression_score)}</div>${ev.matched_face ? `<div class="sub small"><a href="#/people?tab=faces&face=${encodeURIComponent(ev.matched_face)}" class="link" data-jump-face="${esc(ev.matched_face)}">Inspect ${esc(ev.matched_face)} →</a></div>` : ""}</td>
@@ -3785,8 +4189,8 @@ PAGES.people = async (el) => {
             <tbody>${visible.map((ev, idx) => `<tr>
               <td class="font-mono text-muted"><b>#${idx + 1}</b></td>
               <td>${ev.snapshot
-                ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-zoom-src="${esc(ev.snapshot)}" data-zoom-title="${esc(faceName)} · ${ev.event_kind}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge">`
-                : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
+              ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-zoom-src="${esc(ev.snapshot)}" data-zoom-title="${esc(faceName)} · ${ev.event_kind}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge">`
+              : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
               <td style="white-space:nowrap"><div><b>${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : "—"}</b></div><div class="sub small"><a href="#/people?tab=footfall&day=${encodeURIComponent(ev.date)}" class="link" data-jump-day="${esc(ev.date)}">${esc(dayLabel(ev.date))} · ${esc(ev.date)}</a></div></td>
               <td>${ev.event_kind === "crossing" ? `<span class="badge ok">Crossing</span>` : `<span class="badge info">Sighting</span>`}${ev.link_type === "matched_time" ? ` <span class="sub small">(matched)</span>` : ""}</td>
               <td>${ev.direction === "in" ? `<span class="badge ok">${icon("in")}IN</span>` : (ev.direction === "out" ? `<span class="badge info">${icon("out")}OUT</span>` : `<span class="badge ghost">—</span>`)}</td>
@@ -7655,16 +8059,16 @@ PAGES.activity = async (el) => {
 
   const folderSectionsHtml = folders.length
     ? folders.map((f) => {
-        const items = itemsByKind[f.kind] || [];
-        let innerHtml = "";
-        if (!f.exists) {
-          innerHtml = `<div class="small" style="color:#f59e0b;padding:8px 0">Folder not found on disk</div>`;
-        } else if (!items.length) {
-          innerHtml = `<div class="muted small" style="padding:8px 0">No supported files in this folder.</div>`;
-        } else {
-          innerHtml = `<div class="activity-folder-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:12px">${items.map(renderTile).join("")}</div>`;
-        }
-        return `
+      const items = itemsByKind[f.kind] || [];
+      let innerHtml = "";
+      if (!f.exists) {
+        innerHtml = `<div class="small" style="color:#f59e0b;padding:8px 0">Folder not found on disk</div>`;
+      } else if (!items.length) {
+        innerHtml = `<div class="muted small" style="padding:8px 0">No supported files in this folder.</div>`;
+      } else {
+        innerHtml = `<div class="activity-folder-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:12px">${items.map(renderTile).join("")}</div>`;
+      }
+      return `
           <section style="display:flex;flex-direction:column;gap:8px;padding:10px 0;border-top:1px solid rgba(148,163,184,0.14)">
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <strong style="font-size:14px">${esc(f.label)}</strong>
@@ -7673,7 +8077,7 @@ PAGES.activity = async (el) => {
             </div>
             ${innerHtml}
           </section>`;
-      }).join("")
+    }).join("")
     : `<div class="muted" style="padding:12px 0">No media folders configured. Add a Recordings and/or Screenshots folder in <a href="#/settings">Settings → Site → Media &amp; Asset Folders</a>.</div>`;
 
   el.innerHTML = `<div class="grid two">
@@ -7743,7 +8147,7 @@ PAGES.activity = async (el) => {
         if (recImgPreview) { recImgPreview.src = url; recImgPreview.style.display = "block"; }
       } else {
         if (recImgPreview) { recImgPreview.style.display = "none"; recImgPreview.removeAttribute("src"); }
-        if (recPlayer) { recPlayer.style.display = "block"; recPlayer.src = url; recPlayer.play().catch(() => {}); }
+        if (recPlayer) { recPlayer.style.display = "block"; recPlayer.src = url; recPlayer.play().catch(() => { }); }
       }
       recPlayerWrap?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
@@ -7776,7 +8180,12 @@ PAGES.activity = async (el) => {
 // ================================================================== SETTINGS
 
 
-PAGES.test = async (el) => {
+PAGES.test = () => {
+  const qs = location.hash.includes("?") ? "?" + location.hash.split("?")[1] : "";
+  location.replace(`#/live${qs}`);
+};
+
+PAGES.legacyTestRemoved = async (el) => {
   let timer = null;
   let streamRetryTimer = null;
   let line = null;
