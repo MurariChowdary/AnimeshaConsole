@@ -288,15 +288,7 @@ class UnifiedCameraWorker:
         if self.tracker is None or getattr(self, "_loaded_tracker_id", None) != tracker_id:
             self.tracker = self.tracker_reg.get_tracker(tracker_id)
             self._loaded_tracker_id = tracker_id
-        # Apply tracker runtime thresholds if supported
-        for attr, key in (("high_threshold", "high_threshold"), ("low_threshold", "low_threshold"),
-                          ("iou_gate", "iou_gate"), ("max_age_seconds", "max_age_seconds")):
-            if hasattr(self.tracker, attr) and key in trk_cfg:
-                setattr(self.tracker, attr, float(trk_cfg[key]))
-        if hasattr(self.tracker, "min_hits") and "min_hits" in trk_cfg:
-            setattr(self.tracker, "min_hits", int(trk_cfg["min_hits"]))
-        if hasattr(self.tracker, "class_aware") and "class_aware" in trk_cfg:
-            setattr(self.tracker, "class_aware", bool(trk_cfg["class_aware"]))
+        self._configure_tracker_runtime(trk_cfg)
 
         # 3. ROI
         roi_cfg = norm_cfg.get("roi", {})
@@ -524,6 +516,11 @@ class UnifiedCameraWorker:
             return
 
         if purpose == "people_counting" and self.crossing_log is not None:
+            if face_frame is None and self.face_stage is not None:
+                try:
+                    face_frame = self.face_stage.process(frame, time.perf_counter())
+                except Exception as fe:
+                    log.debug(f"[{self.slot}] FaceStage crossing fallback skipped: {fe}")
             matched_identity = self._match_crossing_identity(evt, face_frame, fw, fh)
             self.crossing_log.record(
                 track_id=evt.track_id,
@@ -531,6 +528,7 @@ class UnifiedCameraWorker:
                 camera_id=self.slot,
                 identity=matched_identity,
                 config_version=self.config_version,
+                snapshot_path=rel_snap,
             )
         elif purpose == "conveyor_counting" and self.group_store is not None and self.delivery_id is not None:
             crop = frame[y1:y2, x1:x2] if (x2 - x1 >= 16 and y2 - y1 >= 16) else None
@@ -603,6 +601,32 @@ class UnifiedCameraWorker:
                 "recent": list(self.recent_events),
             }
 
+    def _configure_tracker_runtime(self, trk_cfg: dict) -> None:
+        """Apply runtime tracker parameters uniformly across tracker implementations."""
+        if self.tracker is None:
+            return
+        for attr, key in (
+            ("high_threshold", "high_threshold"),
+            ("low_threshold", "low_threshold"),
+            ("iou_gate", "iou_gate"),
+            ("max_age_seconds", "max_age_seconds"),
+        ):
+            if hasattr(self.tracker, attr) and key in trk_cfg:
+                setattr(self.tracker, attr, float(trk_cfg[key]))
+        if "min_hits" in trk_cfg:
+            min_hits = int(trk_cfg["min_hits"])
+            for attr in ("min_hits", "min_hits_to_confirm"):
+                if hasattr(self.tracker, attr):
+                    setattr(self.tracker, attr, min_hits)
+        if hasattr(self.tracker, "max_lost_frames"):
+            if "max_lost_frames" in trk_cfg:
+                setattr(self.tracker, "max_lost_frames", int(trk_cfg["max_lost_frames"]))
+            elif "max_age_seconds" in trk_cfg:
+                # Map age budget safely for ~8-10 FPS CPU streams (minimum 4 frames)
+                setattr(self.tracker, "max_lost_frames", max(4, min(30, int(round(float(trk_cfg["max_age_seconds"]) * 8)))))
+        if hasattr(self.tracker, "class_aware") and "class_aware" in trk_cfg:
+            setattr(self.tracker, "class_aware", bool(trk_cfg["class_aware"]))
+
     def _reset_transient_tracking_state(self) -> None:
         """Reset transient tracks & preview buffers after stream recovery without losing committed counts."""
         with self.lock:
@@ -612,14 +636,7 @@ class UnifiedCameraWorker:
         if self.tracker is not None and getattr(self, "_loaded_tracker_id", None):
             trk_cfg = (self.ai_config or {}).get("tracking", {})
             self.tracker = self.tracker_reg.get_tracker(self._loaded_tracker_id)
-            for attr, key in (("high_threshold", "high_threshold"), ("low_threshold", "low_threshold"),
-                              ("iou_gate", "iou_gate"), ("max_age_seconds", "max_age_seconds")):
-                if hasattr(self.tracker, attr) and key in trk_cfg:
-                    setattr(self.tracker, attr, float(trk_cfg[key]))
-            if hasattr(self.tracker, "min_hits") and "min_hits" in trk_cfg:
-                setattr(self.tracker, "min_hits", int(trk_cfg["min_hits"]))
-            if hasattr(self.tracker, "class_aware") and "class_aware" in trk_cfg:
-                setattr(self.tracker, "class_aware", bool(trk_cfg["class_aware"]))
+            self._configure_tracker_runtime(trk_cfg)
         if self.streamer:
             self.streamer.clear()
 
@@ -789,11 +806,22 @@ class UnifiedCameraWorker:
                 face_frame = None
                 if self.face_stage is not None:
                     loop_perf = time.perf_counter()
+                    last_face_at = getattr(self, "_last_face_process_at", 0.0)
+                    last_face_frame = getattr(self, "_last_face_frame", None)
                     if tracks:
-                        try:
-                            face_frame = self.face_stage.process(frame, loop_perf)
-                        except Exception as fe:
-                            log.debug(f"[{self.slot}] FaceStage process skipped frame: {fe}")
+                        # Throttle YuNet+SFace on CPU (~2.5 Hz) to avoid dragging footfall FPS < 1 FPS;
+                        # crossings still force on-demand recognition if stale.
+                        if (loop_perf - last_face_at) >= 0.4:
+                            try:
+                                face_frame = self.face_stage.process(frame, loop_perf)
+                                self._last_face_process_at = loop_perf
+                                self._last_face_frame = face_frame
+                            except Exception as fe:
+                                log.debug(f"[{self.slot}] FaceStage process skipped frame: {fe}")
+                        elif last_face_frame is not None and (loop_perf - last_face_at) <= 0.65:
+                            face_frame = last_face_frame
+                    else:
+                        self._last_face_frame = None
                     try:
                         self.face_stage.housekeep(loop_perf)
                     except Exception:

@@ -13,6 +13,8 @@ capture services write, and changes only configuration and item tags.
   Insights    GET  /api/insights/overview   today at a glance: people, faces, items, cameras, sync
               GET  /api/insights/footfall   in/out per day and per hour
               GET  /api/insights/faces      every distinct face seen, with its best picture
+              GET  /api/people/day_events   all crossing & sighting events of one day with snapshots
+              GET  /api/people/face_events  all events for one face/identity with filter facets
   Items       GET  /api/items/groups        item types the belt has learnt, with their tags
               POST /api/items/tag           tag (name) an item type
               POST /api/items/merge         fold one item type into another
@@ -417,6 +419,587 @@ def faces(connection, lock, days: float = 1.0, limit: int = 300) -> list[dict]:
                     "event_id": r["event_id"],
                     "cameras": (r["cameras"] or "").split(","), "image": pictures.get(name)})
     return out
+
+
+_SNAP_RE = re.compile(r"^cross_(\d+)_(in|out)_(\d+)\.(?:jpg|jpeg|png)$", re.IGNORECASE)
+
+
+def _normalize_media_rel(raw: str | None, data_dir: Path | None) -> str | None:
+    if not raw:
+        return None
+    norm = str(raw).strip().replace("\\", "/")
+    if norm.startswith("/media?path="):
+        import urllib.parse
+        norm = urllib.parse.unquote(norm.split("?path=", 1)[1])
+    if resolve_media(norm, data_dir) is None:
+        return None
+    if data_dir is not None:
+        try:
+            p = Path(norm)
+            if p.is_absolute() and p.is_relative_to(data_dir):
+                return "data/" + str(p.relative_to(data_dir)).replace("\\", "/")
+        except Exception:
+            pass
+    return norm
+
+
+def _index_camera_snapshots(data_dir: Path | None, camera_id: str) -> list[tuple[int, str, int, str]]:
+    """Index cross_<track>_<dir>_<ms>.jpg files for fast historical crossing matching."""
+    out: list[tuple[int, str, int, str]] = []
+    search_roots = []
+    if data_dir is not None:
+        search_roots.append((data_dir / "snapshots" / camera_id, f"data/snapshots/{camera_id}"))
+    proj_snap = PROJECT / "data" / "snapshots" / camera_id
+    if data_dir is None or proj_snap.resolve() != (data_dir / "snapshots" / camera_id).resolve():
+        search_roots.append((proj_snap, f"data/snapshots/{camera_id}"))
+    seen_names: set[str] = set()
+    for folder, rel_prefix in search_roots:
+        if not folder.is_dir():
+            continue
+        for f in folder.iterdir():
+            if not f.is_file() or f.name in seen_names:
+                continue
+            m = _SNAP_RE.match(f.name)
+            if not m:
+                continue
+            seen_names.add(f.name)
+            out.append((int(m.group(1)), m.group(2).lower(), int(m.group(3)), f"{rel_prefix}/{f.name}"))
+    return out
+
+
+def _ts_ms(ts_str: str | None) -> int | None:
+    if not ts_str:
+        return None
+    try:
+        return int(datetime.fromisoformat(str(ts_str)).timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def _match_crossing_snapshot(row: dict, data_dir: Path | None, snap_cache: dict[str, list]) -> str | None:
+    stored = _normalize_media_rel(row.get("snapshot_path"), data_dir)
+    if stored:
+        return stored
+    cam = str(row.get("camera_id") or "")
+    if not cam:
+        return None
+    if cam not in snap_cache:
+        snap_cache[cam] = _index_camera_snapshots(data_dir, cam)
+    entries = snap_cache[cam]
+    if not entries:
+        return None
+    target_ms = _ts_ms(row.get("ts"))
+    if target_ms is None:
+        return None
+    tid = int(row.get("track_id") or -1)
+    direction = str(row.get("direction") or "").lower()
+    # 1. Exact track + direction match within 60s
+    exact = [
+        (abs(ms - target_ms), rel)
+        for t, d, ms, rel in entries
+        if t == tid and d == direction and abs(ms - target_ms) <= 60_000
+    ]
+    if exact:
+        exact.sort(key=lambda x: x[0])
+        return exact[0][1]
+    # 2. Timestamp-only fallback within 3s (in case worker restarted & reset track IDs)
+    near = [
+        (abs(ms - target_ms), rel)
+        for _t, _d, ms, rel in entries
+        if abs(ms - target_ms) <= 3_000
+    ]
+    if near:
+        near.sort(key=lambda x: x[0])
+        return near[0][1]
+    return None
+
+
+def day_events(
+    connection: sqlite3.Connection,
+    lock: threading.Lock,
+    data_dir: Path | None,
+    day_str: str,
+    camera: str | None = None,
+    direction: str | None = None,
+    kind: str | None = None,
+    event_type: str | None = None,
+    q: str | None = None,
+) -> dict:
+    """All footfall crossing & face sighting events of a single calendar day with snapshots."""
+    from .events import exclude_workers
+
+    day_str = (day_str or date.today().isoformat()).strip()[:10]
+    try:
+        date.fromisoformat(day_str)
+    except ValueError:
+        day_str = date.today().isoformat()
+
+    cols = {r[1] for r in _rows(connection, lock, "PRAGMA table_info(crossings)")}
+    has_snap_col = "snapshot_path" in cols
+    sel_cols = "id, ts, camera_id, track_id, direction, provisional, visit_id, identity, config_version"
+    if has_snap_col:
+        sel_cols += ", snapshot_path"
+
+    crossing_rows = _rows(
+        connection, lock,
+        f"SELECT {sel_cols} FROM crossings WHERE ts LIKE ? ORDER BY ts ASC, id ASC",
+        (f"{day_str}%",),
+    )
+    customers, workers = exclude_workers(crossing_rows)
+    worker_ids = {int(r["id"]) for r in workers}
+
+    sighting_rows = _rows(
+        connection, lock,
+        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
+        "FROM events WHERE ts LIKE ? ORDER BY ts ASC, id ASC",
+        (f"{day_str}%",),
+    )
+
+    # Index named sightings per camera for matching nearest face to unnamed crossings
+    sightings_by_cam: dict[str, list[tuple[int, dict]]] = {}
+    day_sighting_events: list[dict] = []
+    face_best_img: dict[str, str] = {}
+    unique_face_names: set[str] = set()
+    snap_cache: dict[str, list] = {}
+
+    for sr in sighting_rows:
+        sdict = dict(sr)
+        sname = sdict.get("name") or "Unknown"
+        if sname != "Unknown":
+            unique_face_names.add(sname)
+        norm_img = _normalize_media_rel(sdict.get("image_path"), data_dir)
+        if norm_img and sname != "Unknown" and sname not in face_best_img:
+            face_best_img[sname] = norm_img
+        sms = _ts_ms(sdict.get("ts"))
+        if sms is not None and sname != "Unknown":
+            sightings_by_cam.setdefault(str(sdict.get("camera_id") or ""), []).append((sms, sdict))
+        if sname != "Unknown":
+            is_staff_sighting = not is_stranger_label(sname)
+            day_sighting_events.append({
+                "id": int(sdict["id"]),
+                "event_kind": "sighting",
+                "ts": sdict["ts"],
+                "camera_id": sdict["camera_id"],
+                "track_id": None,
+                "direction": None,
+                "provisional": False,
+                "identity": sname if is_staff_sighting else None,
+                "matched_face": sname,
+                "display_name": sname,
+                "kind": "staff" if is_staff_sighting else "visitor",
+                "similarity": round(float(sdict.get("similarity") or 0.0), 3),
+                "snapshot": norm_img or face_best_img.get(sname),
+                "face_image": norm_img or face_best_img.get(sname),
+            })
+
+    all_crossings: list[dict] = []
+    in_cust = out_cust = in_staff = out_staff = with_snap = 0
+    cam_breakdown: dict[str, dict] = {}
+    all_cameras: set[str] = set()
+
+    for idx, cr in enumerate(crossing_rows, start=1):
+        cdict = dict(cr)
+        cid = str(cdict.get("camera_id") or "")
+        all_cameras.add(cid)
+        is_staff = int(cdict["id"]) in worker_ids
+        dir_val = str(cdict.get("direction") or "in").lower()
+        snap = _match_crossing_snapshot(cdict, data_dir, snap_cache)
+
+        matched_face = cdict.get("identity")
+        matched_face_img = face_best_img.get(matched_face) if matched_face else None
+        matched_sim = None
+        if not matched_face:
+            cms = _ts_ms(cdict.get("ts"))
+            if cms is not None and cid in sightings_by_cam:
+                best_dt = 8_001
+                for sms, sdict in sightings_by_cam[cid]:
+                    dt = abs(sms - cms)
+                    if dt < best_dt:
+                        best_dt = dt
+                        matched_face = sdict.get("name")
+                        matched_sim = round(float(sdict.get("similarity") or 0.0), 3)
+                        matched_face_img = _normalize_media_rel(sdict.get("image_path"), data_dir) or face_best_img.get(matched_face)
+
+        if not snap and matched_face_img:
+            snap = matched_face_img
+
+        if snap:
+            with_snap += 1
+        if is_staff:
+            if dir_val == "in":
+                in_staff += 1
+            elif dir_val == "out":
+                out_staff += 1
+        else:
+            if dir_val == "in":
+                in_cust += 1
+            elif dir_val == "out":
+                out_cust += 1
+
+        cb = cam_breakdown.setdefault(cid, {"camera_id": cid, "in": 0, "out": 0, "staff": 0, "total": 0})
+        cb["total"] += 1
+        if is_staff:
+            cb["staff"] += 1
+        elif dir_val == "in":
+            cb["in"] += 1
+        elif dir_val == "out":
+            cb["out"] += 1
+
+        display_name = cdict.get("identity") or matched_face or f"Visitor #{cdict.get('track_id')}"
+        all_crossings.append({
+            "event_no": idx,
+            "id": int(cdict["id"]),
+            "event_kind": "crossing",
+            "ts": cdict["ts"],
+            "camera_id": cid,
+            "track_id": int(cdict.get("track_id") or 0),
+            "direction": dir_val,
+            "provisional": bool(cdict.get("provisional")),
+            "visit_id": cdict.get("visit_id"),
+            "identity": cdict.get("identity"),
+            "matched_face": matched_face,
+            "matched_similarity": matched_sim,
+            "display_name": display_name,
+            "kind": "staff" if is_staff else "visitor",
+            "snapshot": snap,
+            "face_image": matched_face_img,
+        })
+
+    for s_idx, se in enumerate(day_sighting_events, start=1):
+        se["event_no"] = s_idx
+        if se.get("camera_id"):
+            all_cameras.add(se["camera_id"])
+
+    # Apply filters (on crossings or sightings depending on event_type)
+    req_type = (event_type or "crossings").strip().lower()
+    if req_type == "sightings":
+        base_events = list(reversed(day_sighting_events))
+    elif req_type == "all":
+        base_events = sorted(all_crossings + day_sighting_events, key=lambda e: e["ts"], reverse=True)
+    else:
+        base_events = list(reversed(all_crossings))
+
+    cam_f = (camera or "").strip()
+    dir_f = (direction or "").strip().lower()
+    kind_f = (kind or "").strip().lower()
+    q_f = (q or "").strip().lower()
+
+    filtered = []
+    for ev in base_events:
+        if cam_f and cam_f != "all" and ev.get("camera_id") != cam_f:
+            continue
+        if dir_f and dir_f != "all" and (ev.get("direction") or "") != dir_f:
+            continue
+        if kind_f and kind_f != "all" and ev.get("kind") != kind_f:
+            continue
+        if q_f:
+            hay = f"{ev.get('display_name', '')} {ev.get('matched_face', '')} {ev.get('camera_id', '')} #{ev.get('track_id', '')} {ev.get('ts', '')}".lower()
+            if q_f not in hay:
+                continue
+        filtered.append(ev)
+
+    return {
+        "day": day_str,
+        "summary": {
+            "total": len(all_crossings),
+            "customer_total": len(customers),
+            "in": in_cust,
+            "out": out_cust,
+            "net": in_cust - out_cust,
+            "staff_in": in_staff,
+            "staff_out": out_staff,
+            "staff_crossings": len(workers),
+            "with_snapshot": with_snap,
+            "unique_faces": len(unique_face_names),
+            "sightings_total": len(day_sighting_events),
+        },
+        "cameras": sorted(c for c in all_cameras if c),
+        "breakdown": sorted(cam_breakdown.values(), key=lambda b: b["total"], reverse=True),
+        "events": filtered,
+        "all_crossings_count": len(all_crossings),
+        "all_sightings_count": len(day_sighting_events),
+    }
+
+
+def _staff_profile_image(known_faces_dir: Path, name: str) -> str | None:
+    folder = known_faces_dir / name
+    if not folder.is_dir():
+        return None
+    for f in sorted(folder.iterdir()):
+        if f.is_file() and f.suffix.lower() in (".jpg", ".jpeg", ".png"):
+            try:
+                return str(f.resolve().relative_to(PROJECT)).replace("\\", "/")
+            except ValueError:
+                return None
+    return None
+
+
+def face_events(
+    connection: sqlite3.Connection,
+    lock: threading.Lock,
+    data_dir: Path | None,
+    known_faces_dir: Path,
+    name: str,
+    day: str | None = None,
+    direction: str | None = None,
+    camera: str | None = None,
+    event_kind: str | None = None,
+    has_snapshot: bool = False,
+    q: str | None = None,
+) -> dict:
+    """All sighting and linked crossing events for one distinct face (staff or visitor) with filter facets."""
+    target_name = " ".join(str(name or "").split())
+    if not target_name:
+        return {"error": "face name is required"}
+
+    is_visitor = is_stranger_label(target_name)
+    sighting_rows = _rows(
+        connection, lock,
+        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
+        "FROM events WHERE LOWER(name) = LOWER(?) ORDER BY ts DESC, id DESC LIMIT 2000",
+        (target_name,),
+    )
+    img_rows = _rows(
+        connection, lock,
+        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
+        "FROM events WHERE LOWER(name) = LOWER(?) AND image_path IS NOT NULL "
+        "ORDER BY similarity DESC, id DESC LIMIT 25",
+        (target_name,),
+    )
+    seen_sids = {int(r["id"]) for r in sighting_rows}
+    for ir in img_rows:
+        if int(ir["id"]) not in seen_sids:
+            sighting_rows.append(ir)
+            seen_sids.add(int(ir["id"]))
+
+    stats_rows = _rows(
+        connection, lock,
+        "SELECT MIN(ts) AS min_ts, MAX(ts) AS max_ts, COUNT(*) AS cnt, MAX(similarity) AS max_sim "
+        "FROM events WHERE LOWER(name) = LOWER(?)",
+        (target_name,),
+    )
+    all_day_rows = _rows(
+        connection, lock,
+        "SELECT DISTINCT substr(ts, 1, 10) AS d FROM events WHERE LOWER(name) = LOWER(?)",
+        (target_name,),
+    )
+
+    cols = {r[1] for r in _rows(connection, lock, "PRAGMA table_info(crossings)")}
+    has_snap_col = "snapshot_path" in cols
+    sel_cols = "id, ts, camera_id, track_id, direction, provisional, visit_id, identity"
+    if has_snap_col:
+        sel_cols += ", snapshot_path"
+
+    direct_crossings = _rows(
+        connection, lock,
+        f"SELECT {sel_cols} FROM crossings WHERE LOWER(identity) = LOWER(?) ORDER BY ts DESC, id DESC LIMIT 500",
+        (target_name,),
+    )
+
+    snap_cache: dict[str, list] = {}
+    events_out: list[dict] = []
+    seen_crossing_ids: set[int] = set()
+    best_crop: str | None = None
+    best_crop_sim: float = -1.0
+    cameras_set: set[str] = set()
+    days_set: set[str] = set()
+    sightings_count = 0
+    crossings_count = 0
+    in_count = 0
+    out_count = 0
+    best_sim = 0.0
+    first_seen: str | None = None
+    last_seen: str | None = None
+
+    for cr in direct_crossings:
+        cdict = dict(cr)
+        cid_int = int(cdict["id"])
+        seen_crossing_ids.add(cid_int)
+        snap = _match_crossing_snapshot(cdict, data_dir, snap_cache)
+        dval = str(cdict.get("direction") or "in").lower()
+        cam = str(cdict.get("camera_id") or "")
+        ts_val = cdict["ts"]
+        cameras_set.add(cam)
+        days_set.add(ts_val[:10])
+        crossings_count += 1
+        if dval == "in":
+            in_count += 1
+        elif dval == "out":
+            out_count += 1
+        if first_seen is None or ts_val < first_seen:
+            first_seen = ts_val
+        if last_seen is None or ts_val > last_seen:
+            last_seen = ts_val
+        events_out.append({
+            "id": cid_int,
+            "event_kind": "crossing",
+            "ts": ts_val,
+            "date": ts_val[:10],
+            "camera_id": cam,
+            "track_id": int(cdict.get("track_id") or 0),
+            "direction": dval,
+            "provisional": bool(cdict.get("provisional")),
+            "name": target_name,
+            "similarity": None,
+            "snapshot": snap,
+            "link_type": "direct",
+        })
+
+    # For visitors (whose crossing row leaves `identity` NULL so they are counted as customers),
+    # find close-in-time unnamed crossings on the same camera (+-4s) so directional IN/OUT crossings appear too.
+    sighting_dicts = [dict(r) for r in sighting_rows]
+    candidate_crossings_by_day: dict[str, list[dict]] = {}
+    if sighting_dicts and is_visitor:
+        sighting_days = sorted({r["ts"][:10] for r in sighting_dicts if r.get("ts")})
+        for d in sighting_days[:30]:
+            c_rows = _rows(
+                connection, lock,
+                f"SELECT {sel_cols} FROM crossings WHERE ts LIKE ? AND identity IS NULL ORDER BY ts ASC",
+                (f"{d}%",),
+            )
+            candidate_crossings_by_day[d] = [dict(r) for r in c_rows]
+
+    for sdict in sighting_dicts:
+        ts_val = sdict["ts"]
+        cam = str(sdict.get("camera_id") or "")
+        sim = round(float(sdict.get("similarity") or 0.0), 3)
+        img = _normalize_media_rel(sdict.get("image_path"), data_dir)
+        cameras_set.add(cam)
+        days_set.add(ts_val[:10])
+        sightings_count += 1
+        if sim > best_sim:
+            best_sim = sim
+        if img and sim >= best_crop_sim:
+            best_crop = img
+            best_crop_sim = sim
+        if first_seen is None or ts_val < first_seen:
+            first_seen = ts_val
+        if last_seen is None or ts_val > last_seen:
+            last_seen = ts_val
+
+        # Match nearest unnamed crossing within +-4s on same camera
+        linked_snap = None
+        sms = _ts_ms(ts_val)
+        if sms is not None and is_visitor:
+            day_cands = candidate_crossings_by_day.get(ts_val[:10], [])
+            closest = None
+            best_dt = 4_001
+            for cd in day_cands:
+                if str(cd.get("camera_id") or "") != cam:
+                    continue
+                cms = _ts_ms(cd.get("ts"))
+                if cms is None:
+                    continue
+                dt = abs(cms - sms)
+                if dt < best_dt:
+                    best_dt = dt
+                    closest = cd
+            if closest is not None:
+                c_id = int(closest["id"])
+                c_snap = _match_crossing_snapshot(closest, data_dir, snap_cache)
+                if not img and c_snap:
+                    linked_snap = c_snap
+                if c_id not in seen_crossing_ids:
+                    seen_crossing_ids.add(c_id)
+                    c_dir = str(closest.get("direction") or "in").lower()
+                    crossings_count += 1
+                    if c_dir == "in":
+                        in_count += 1
+                    elif c_dir == "out":
+                        out_count += 1
+                    events_out.append({
+                        "id": c_id,
+                        "event_kind": "crossing",
+                        "ts": closest["ts"],
+                        "date": closest["ts"][:10],
+                        "camera_id": cam,
+                        "track_id": int(closest.get("track_id") or 0),
+                        "direction": c_dir,
+                        "provisional": bool(closest.get("provisional")),
+                        "name": target_name,
+                        "similarity": sim,
+                        "snapshot": c_snap or img,
+                        "link_type": "matched_time",
+                    })
+
+        events_out.append({
+            "id": int(sdict["id"]),
+            "event_kind": "sighting",
+            "ts": ts_val,
+            "date": ts_val[:10],
+            "camera_id": cam,
+            "track_id": None,
+            "direction": None,
+            "provisional": False,
+            "name": target_name,
+            "similarity": sim,
+            "candidate": sdict.get("candidate"),
+            "snapshot": img or linked_snap,
+            "link_type": "direct",
+        })
+
+    if not best_crop and not is_visitor:
+        best_crop = _staff_profile_image(known_faces_dir, target_name)
+
+    if stats_rows:
+        st = dict(stats_rows[0])
+        if st.get("min_ts") and (first_seen is None or st["min_ts"] < first_seen):
+            first_seen = st["min_ts"]
+        if st.get("max_ts") and (last_seen is None or st["max_ts"] > last_seen):
+            last_seen = st["max_ts"]
+        if st.get("cnt"):
+            sightings_count = max(sightings_count, int(st["cnt"]))
+        if st.get("max_sim") is not None:
+            best_sim = max(best_sim, round(float(st["max_sim"]), 3))
+    for dr in all_day_rows:
+        if dr["d"]:
+            days_set.add(dr["d"])
+
+    events_out.sort(key=lambda e: (e["ts"], 1 if e["event_kind"] == "crossing" else 0), reverse=True)
+
+    day_f = (day or "").strip()
+    dir_f = (direction or "").strip().lower()
+    cam_f = (camera or "").strip()
+    kind_f = (event_kind or "").strip().lower()
+    q_f = (q or "").strip().lower()
+
+    filtered = []
+    for ev in events_out:
+        if day_f and day_f != "all" and ev["date"] != day_f:
+            continue
+        if cam_f and cam_f != "all" and ev["camera_id"] != cam_f:
+            continue
+        if kind_f and kind_f != "all" and ev["event_kind"] != kind_f:
+            continue
+        if dir_f and dir_f != "all" and (ev.get("direction") or "") != dir_f:
+            continue
+        if has_snapshot and not ev.get("snapshot"):
+            continue
+        if q_f:
+            hay = f"{ev.get('name', '')} {ev.get('camera_id', '')} {ev.get('ts', '')} {ev.get('direction', '')} {ev.get('candidate', '')} #{ev.get('track_id', '')}".lower()
+            if q_f not in hay:
+                continue
+        filtered.append(ev)
+
+    return {
+        "profile": {
+            "name": target_name,
+            "kind": "visitor" if is_visitor else "staff",
+            "image": best_crop,
+            "first_seen": first_seen,
+            "last_seen": last_seen,
+            "total_events": len(events_out),
+            "sightings_count": sightings_count,
+            "crossings_count": crossings_count,
+            "in_count": in_count,
+            "out_count": out_count,
+            "best_similarity": round(best_sim, 3),
+        },
+        "available_days": sorted(days_set, reverse=True),
+        "available_cameras": sorted(c for c in cameras_set if c),
+        "events": filtered,
+        "total_unfiltered": len(events_out),
+    }
 
 
 # -- items (belt) --------------------------------------------------------------------
@@ -1410,6 +1993,31 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         handler._json(footfall(events, lock, days=int(one("days", "14") or 14)))
     elif route == "/api/insights/faces":
         handler._json({"faces": faces(events, lock, days=float(one("days", "1") or 1))})
+    elif route == "/api/people/day_events":
+        handler._json(day_events(
+            events, lock, runner.events_db.parent,
+            day_str=one("day") or date.today().isoformat(),
+            camera=one("camera"),
+            direction=one("direction"),
+            kind=one("kind"),
+            event_type=one("type") or one("event_type"),
+            q=one("q"),
+        ))
+    elif route == "/api/people/face_events":
+        res = face_events(
+            events, lock, runner.events_db.parent, Path(state["known_faces"]),
+            name=one("name") or one("face_id") or "",
+            day=one("day"),
+            direction=one("direction"),
+            camera=one("camera"),
+            event_kind=one("event_kind") or one("type"),
+            has_snapshot=(one("has_snapshot") in ("1", "true", "yes")),
+            q=one("q"),
+        )
+        if res.get("error"):
+            handler._fail(res["error"], 400)
+        else:
+            handler._json(res)
     elif route == "/api/items/groups":
         handler._json({"groups": item_groups(runner.belt_db, days=int(one("days", "30") or 30))})
     elif route == "/api/items/recent":

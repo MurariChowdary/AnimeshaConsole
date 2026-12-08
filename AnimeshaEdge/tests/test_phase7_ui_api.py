@@ -227,9 +227,107 @@ def test_app_js_controls_and_video_job_params():
             ) = orig
 
 
+def test_people_day_and_face_events_and_worker_tracker():
+    import sqlite3
+    import tempfile
+    import threading
+    from datetime import datetime
+    from pathlib import Path
+    from src.events import CrossingLog, EventLog
+    from src.site_api import day_events, face_events
+    from src.tracking.hungarian_tracker import HungarianVelocityTracker
+    from src.unified_worker import UnifiedCameraWorker
+
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp) / "data"
+        known_dir = Path(tmp) / "known_faces"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        known_dir.mkdir(parents=True, exist_ok=True)
+        db_path = data_dir / "events.db"
+
+        now_local = datetime.now().astimezone()
+        day_str = now_local.strftime("%Y-%m-%d")
+        snap_dir = data_dir / "snapshots" / "cam-door"
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        ts_ms = int(now_local.timestamp() * 1000)
+        hist_snap = snap_dir / f"cross_42_in_{ts_ms}.jpg"
+        hist_snap.write_bytes(b"\xff\xd8\xff\xe0dummyjpg")
+
+        clog = CrossingLog(db_path)
+        elog = EventLog(db_path, cooldown_seconds=0)
+        conn = None
+        try:
+            clog.record(track_id=42, direction="in", camera_id="cam-door", when=now_local)
+            clog.record(
+                track_id=9,
+                direction="out",
+                camera_id="cam-door",
+                identity="Alice",
+                when=now_local,
+                snapshot_path=f"data/snapshots/cam-door/cross_42_in_{ts_ms}.jpg",
+            )
+            face_dir = data_dir / "faces" / day_str
+            face_dir.mkdir(parents=True, exist_ok=True)
+            crop = face_dir / "103001_Unknown-001.jpg"
+            crop.write_bytes(b"\xff\xd8\xff\xe0crop")
+            rel_crop = f"data/faces/{day_str}/103001_Unknown-001.jpg"
+            elog.record(name="Unknown-001", similarity=0.61, camera_id="cam-door", save=lambda _t: rel_crop)
+            elog.record(name="Alice", similarity=0.82, camera_id="cam-door")
+
+            conn = sqlite3.connect(str(db_path))
+            conn.row_factory = sqlite3.Row
+            lock = threading.Lock()
+
+            d_res = day_events(conn, lock, data_dir, day_str)
+            assert d_res["summary"]["total"] == 2
+            assert d_res["summary"]["in"] == 1
+            assert d_res["summary"]["out"] == 0  # Alice is staff -> excluded from customer out
+            assert d_res["summary"]["staff_crossings"] == 1
+            assert d_res["summary"]["with_snapshot"] == 2
+            vis_ev = [e for e in d_res["events"] if e["track_id"] == 42][0]
+            assert vis_ev["snapshot"] == f"data/snapshots/cam-door/cross_42_in_{ts_ms}.jpg"
+            assert vis_ev["matched_face"] == "Unknown-001"
+
+            f_vis = face_events(conn, lock, data_dir, known_dir, "Unknown-001")
+            assert f_vis["profile"]["kind"] == "visitor"
+            assert f_vis["profile"]["sightings_count"] == 1
+            assert f_vis["profile"]["crossings_count"] == 1
+            assert f_vis["profile"]["in_count"] == 1
+            assert any(e["event_kind"] == "crossing" and e["direction"] == "in" for e in f_vis["events"])
+
+            f_dir = face_events(conn, lock, data_dir, known_dir, "Unknown-001", direction="in", event_kind="crossing")
+            assert len(f_dir["events"]) == 1
+
+            f_staff = face_events(conn, lock, data_dir, known_dir, "Alice", direction="out")
+            assert f_staff["profile"]["kind"] == "staff"
+            assert len(f_staff["events"]) == 1
+            assert f_staff["events"][0]["direction"] == "out"
+        finally:
+            if conn is not None:
+                conn.close()
+            clog.close()
+            elog.close()
+
+    # 2. Verify UnifiedCameraWorker._configure_tracker_runtime propagates to HungarianVelocityTracker
+    dummy_worker = UnifiedCameraWorker.__new__(UnifiedCameraWorker)
+    dummy_worker.tracker = HungarianVelocityTracker(min_hits_to_confirm=3, max_lost_frames=15)
+    dummy_worker._configure_tracker_runtime({
+        "high_threshold": 0.42,
+        "low_threshold": 0.12,
+        "iou_gate": 0.25,
+        "min_hits": 2,
+        "max_age_seconds": 1.2,
+        "class_aware": False,
+    })
+    assert dummy_worker.tracker.min_hits_to_confirm == 2
+    assert dummy_worker.tracker.max_lost_frames == 10
+    assert dummy_worker.tracker.high_threshold == 0.42
+
+
 if __name__ == "__main__":
     test_catalog_and_delivery_presets_api()
     test_benchmark_models_api()
     test_test_config_roundtrip_and_discovery()
     test_app_js_controls_and_video_job_params()
+    test_people_day_and_face_events_and_worker_tracker()
     print("ALL PHASE 7 UI & API TESTS PASSED!")

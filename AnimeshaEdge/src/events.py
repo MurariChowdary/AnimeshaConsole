@@ -248,6 +248,8 @@ def ensure_crossings_schema(connection: sqlite3.Connection) -> None:
         _add_column(connection, "crossings", "config_version TEXT")
     if "sequence_no" not in columns:
         _add_column(connection, "crossings", "sequence_no INTEGER")
+    if "snapshot_path" not in columns:
+        _add_column(connection, "crossings", "snapshot_path TEXT")
     if "sync_status" not in columns:
         # NULL                     -- not yet uploaded (or predates this feature)
         # 'accepted' / 'duplicate' -- done, never touched again
@@ -312,6 +314,7 @@ class CrossingRow:
     visit_id: int | None = None
     identity: str | None = None
     event_uuid: str | None = None
+    snapshot_path: str | None = None
 
 
 class CrossingLog:
@@ -357,6 +360,7 @@ class CrossingLog:
         visit_id: int | None = None,
         identity: str | None = None,
         config_version: str | None = None,
+        snapshot_path: str | None = None,
     ) -> CrossingRow:
         # Timezone-aware, not just timestamped: Stock2Track's API rejects a
         # capturedAt with no UTC offset outright ("ambiguous, will be
@@ -376,14 +380,14 @@ class CrossingLog:
         )
         self.connection.execute(
             "INSERT INTO crossings (ts, camera_id, track_id, direction, provisional, "
-            "                       visit_id, identity, event_uuid, config_version, sequence_no) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "                       visit_id, identity, event_uuid, config_version, sequence_no, snapshot_path) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (when.isoformat(timespec="seconds"), camera_id, track_id, direction,
-             int(provisional), visit_id, identity, event_uuid, config_version, sequence_no),
+             int(provisional), visit_id, identity, event_uuid, config_version, sequence_no, snapshot_path),
         )
         self.connection.commit()
         return CrossingRow(when, camera_id, track_id, direction, provisional, visit_id,
-                            identity, event_uuid)
+                            identity, event_uuid, snapshot_path)
 
     def totals(
         self, since: datetime | None = None, until: datetime | None = None
