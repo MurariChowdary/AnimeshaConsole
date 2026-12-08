@@ -1519,32 +1519,130 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         handler._json({"activity": state["activity"].recent(int(one("limit", "50") or 50))})
     elif route == "/api/activity/recordings":
         import urllib.parse
-        rec_dir = runner.events_db.parent / "session_recordings"
-        recs = []
-        if rec_dir.is_dir():
-            def _nat_key(p):
-                m = re.search(r"(\d+)", p.stem)
-                return (0 if not m else 1, int(m.group(1)) if m else 0, p.name.lower())
-            for p in sorted(rec_dir.glob("*.mp4"), key=_nat_key):
+        rec_cfg = (config.setting("activity.recordings_dir") or "").strip()
+        shot_cfg = (config.setting("activity.screenshots_dir") or "").strip()
+        rec_dir = Path(rec_cfg) if rec_cfg else (runner.events_db.parent / "session_recordings")
+        shot_dir = Path(shot_cfg) if shot_cfg else None
+
+        def _nat_key(p):
+            m = re.search(r"(\d+)", p.stem)
+            return (0 if not m else 1, int(m.group(1)) if m else 0, p.name.lower())
+
+        def _scan_dir(folder: Path | None, exts: set[str], kind: str, media_type: str):
+            out = []
+            if not folder or not folder.is_dir():
+                return out
+            # Ignore subdirectories/folders; only include top-level media files
+            for p in sorted(folder.iterdir(), key=_nat_key):
+                if not p.is_file() or p.suffix.lower() not in exts:
+                    continue
                 try:
                     st = p.stat()
-                    recs.append({
+                    q_name = urllib.parse.quote(p.name)
+                    out.append({
                         "name": p.name,
+                        "stem": p.stem,
+                        "kind": kind,
+                        "media_type": media_type,
                         "size_bytes": st.st_size,
                         "size_mb": round(st.st_size / (1024 * 1024), 2),
                         "modified_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
-                        "url": f"/api/activity/recording?name={urllib.parse.quote(p.name)}",
+                        "url": f"/api/activity/recording?kind={kind}&name={q_name}",
+                        "thumb_url": f"/api/activity/recording_thumb?kind={kind}&name={q_name}&v={int(st.st_mtime)}",
                     })
                 except OSError:
                     continue
-        handler._json({"recordings": recs})
-    elif route == "/api/activity/recording":
+            return out
+
+        recs = _scan_dir(rec_dir, {".mp4", ".webm", ".mov"}, "recordings", "video")
+        shots = _scan_dir(shot_dir, {".jpg", ".jpeg", ".png", ".webp"}, "screenshots", "image")
+        handler._json({
+            "recordings": recs,
+            "screenshots": shots,
+            "recordings_dir": str(rec_dir),
+            "screenshots_dir": str(shot_dir) if shot_dir else "",
+        })
+    elif route == "/api/activity/recording_thumb":
+        import hashlib
+        kind = (one("kind") or "recordings").strip().lower()
+        base_cfg = (config.setting("activity.screenshots_dir" if kind == "screenshots" else "activity.recordings_dir") or "").strip()
+        base_dir = Path(base_cfg) if base_cfg else (runner.events_db.parent / "session_recordings" if kind != "screenshots" else None)
         rec_name = Path(one("name") or "").name
-        rec_dir = (runner.events_db.parent / "session_recordings").resolve()
+        allowed_exts = {".jpg", ".jpeg", ".png", ".webp"} if kind == "screenshots" else {".mp4", ".webm", ".mov"}
+        if not base_dir or not base_dir.is_dir():
+            handler._fail("folder not configured", 404)
+            return True
+        resolved_dir = base_dir.resolve()
+        target = (resolved_dir / rec_name).resolve() if rec_name else None
+        if not target or target.parent != resolved_dir or target.suffix.lower() not in allowed_exts or not target.is_file():
+            handler._fail("media not found", 404)
+            return True
+
+        thumb_cache_dir = runner.events_db.parent / "session_recordings" / ".thumbs"
+        thumb_cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_key = hashlib.md5(f"{target}:{target.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
+        cache_file = thumb_cache_dir / f"{cache_key}.jpg"
+        if cache_file.is_file():
+            handler._send(cache_file.read_bytes(), "image/jpeg")
+            return True
+
+        import cv2
+        img = None
+        if kind == "screenshots":
+            img = cv2.imread(str(target))
+        else:
+            cap = cv2.VideoCapture(str(target))
+            if cap.isOpened():
+                tot = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                if tot > 15:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, min(15, tot // 6))
+                ok_f, fr = cap.read()
+                if not ok_f or fr is None:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    ok_f, fr = cap.read()
+                cap.release()
+                if ok_f and fr is not None:
+                    img = fr
+        if img is None:
+            handler._fail("thumbnail unavailable", 404)
+            return True
+        h, w = img.shape[:2]
+        if w > 360:
+            img = cv2.resize(img, (360, max(1, int(round(h * 360.0 / w)))), interpolation=cv2.INTER_AREA)
+        ok_enc, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        if not ok_enc:
+            handler._fail("encode error", 500)
+            return True
+        raw_jpg = buf.tobytes()
+        try:
+            cache_file.write_bytes(raw_jpg)
+        except OSError:
+            pass
+        handler._send(raw_jpg, "image/jpeg")
+    elif route == "/api/activity/recording":
+        kind = (one("kind") or "recordings").strip().lower()
+        base_cfg = (config.setting("activity.screenshots_dir" if kind == "screenshots" else "activity.recordings_dir") or "").strip()
+        base_dir = Path(base_cfg) if base_cfg else (runner.events_db.parent / "session_recordings" if kind != "screenshots" else None)
+        rec_name = Path(one("name") or "").name
+        allowed_exts = {".jpg", ".jpeg", ".png", ".webp"} if kind == "screenshots" else {".mp4", ".webm", ".mov"}
+        if not base_dir or not base_dir.is_dir():
+            handler._fail("folder not configured", 404)
+            return True
+        rec_dir = base_dir.resolve()
         target = (rec_dir / rec_name).resolve() if rec_name else None
-        if not target or target.parent != rec_dir or target.suffix.lower() != ".mp4" or not target.is_file():
+        if not target or target.parent != rec_dir or target.suffix.lower() not in allowed_exts or not target.is_file():
             handler._fail("recording not found", 404)
         else:
+            ctype_map = {
+                ".mp4": "video/mp4",
+                ".webm": "video/webm",
+                ".mov": "video/quicktime",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".png": "image/png",
+                ".webp": "image/webp",
+            }
+            ctype = ctype_map.get(target.suffix.lower(), "application/octet-stream")
             file_size = target.stat().st_size
             range_hdr = handler.headers.get("Range") if hasattr(handler, "headers") else None
             start, end = 0, file_size - 1
@@ -1568,7 +1666,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
                     start, end = 0, file_size - 1
             length = max(0, end - start + 1)
             handler.send_response(status_code)
-            handler.send_header("Content-Type", "video/mp4")
+            handler.send_header("Content-Type", ctype)
             handler.send_header("Accept-Ranges", "bytes")
             handler.send_header("Content-Length", str(length))
             if status_code == 206:

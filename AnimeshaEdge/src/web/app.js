@@ -7204,9 +7204,12 @@ PAGES.activity = async (el) => {
     api("/api/activity?limit=200"),
     api("/api/cameras"),
     api("/api/s2t/status"),
-    api("/api/activity/recordings").catch(() => ({ recordings: [] })),
+    api("/api/activity/recordings").catch(() => ({ recordings: [], screenshots: [] })),
   ]);
   const recordings = recRes?.recordings || [];
+  const screenshots = recRes?.screenshots || [];
+  const allMedia = [...recordings, ...screenshots];
+  let mediaFilter = "all";
 
   el.innerHTML = `<div class="grid two">
 
@@ -7227,48 +7230,101 @@ PAGES.activity = async (el) => {
       <pre class="log" id="logOut">…</pre></div></div></div>
 
   <div class="card" style="margin-top:14px">
-    <div class="card-head">
-      <h2>Session recordings</h2>
-      <span class="sub">${recordings.length} recording(s) saved in data/session_recordings</span>
+    <div class="card-head" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <h2>Recordings &amp; Screenshots</h2>
+        <span class="sub">${recordings.length} recording(s)${screenshots.length ? ` · ${screenshots.length} screenshot(s)` : ""} · folders ignored</span>
+      </div>
+      <div class="row" style="gap:6px;margin-left:auto;align-items:center">
+        ${screenshots.length ? `
+          <button class="btn sm on activity-media-filter" data-filter="all">All (${allMedia.length})</button>
+          <button class="btn sm activity-media-filter" data-filter="video">Recordings (${recordings.length})</button>
+          <button class="btn sm activity-media-filter" data-filter="image">Screenshots (${screenshots.length})</button>
+        ` : ""}
+        <a href="#/settings" class="btn sm ghost" style="text-decoration:none">Configure folders →</a>
+      </div>
     </div>
     <div class="card-body stack" style="gap:12px">
       <div id="activityRecPlayerWrap" style="display:none;flex-direction:column;gap:8px;background:#0f172a;padding:12px;border-radius:10px;border:1px solid #1e293b">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
           <span id="activityRecTitle" class="mono small" style="color:#e2e8f0;font-weight:600"></span>
-          <a id="activityRecDownload" class="btn sm ghost" download style="text-decoration:none">Download MP4</a>
-        </div>
-        <video id="activityRecPlayer" controls preload="metadata" style="width:100%;max-height:420px;border-radius:8px;background:#020617"></video>
-      </div>
-      <div class="list" id="activityRecList" style="max-height:360px;overflow-y:auto">
-        ${recordings.length ? recordings.map((r, i) => `
-          <div class="list-row" style="display:flex;align-items:center;gap:10px">
-            <span class="badge sm">#${i + 1}</span>
-            <div class="grow mono small">${esc(r.name)}</div>
-            <span class="small muted nowrap">${r.size_mb.toFixed(1)} MB</span>
-            <span class="small muted nowrap">${esc(r.modified_at)}</span>
-            <button class="btn sm primary activity-play-rec" data-url="${esc(r.url)}" data-name="${esc(r.name)}">Play</button>
+          <div class="row" style="gap:6px">
+            <a id="activityRecDownload" class="btn sm ghost" download style="text-decoration:none">Download</a>
+            <button id="activityRecClose" class="btn sm ghost">Close</button>
           </div>
-        `).join("") : `<div class="list-row muted">No session recordings found.</div>`}
+        </div>
+        <video id="activityRecPlayer" controls preload="metadata" style="width:100%;max-height:440px;border-radius:8px;background:#020617;display:none"></video>
+        <img id="activityRecImgPreview" alt="Screenshot preview" style="width:100%;max-height:520px;object-fit:contain;border-radius:8px;background:#020617;display:none">
       </div>
+      <div id="activityMediaGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:12px;max-height:540px;overflow-y:auto;padding:2px"></div>
     </div>
   </div>`;
 
   const recPlayerWrap = $("#activityRecPlayerWrap", el);
   const recPlayer = $("#activityRecPlayer", el);
+  const recImgPreview = $("#activityRecImgPreview", el);
   const recTitle = $("#activityRecTitle", el);
   const recDl = $("#activityRecDownload", el);
-  el.querySelectorAll(".activity-play-rec").forEach((btn) => {
+  const recClose = $("#activityRecClose", el);
+  const mediaGrid = $("#activityMediaGrid", el);
+
+  const renderMediaGrid = () => {
+    if (!mediaGrid) return;
+    const list = mediaFilter === "all" ? allMedia : allMedia.filter((m) => m.media_type === mediaFilter);
+    if (!list.length) {
+      mediaGrid.innerHTML = `<div class="muted small" style="grid-column:1/-1;padding:12px">No media files found in the configured folder(s). Set folder paths in <a href="#/settings">Settings</a>.</div>`;
+      return;
+    }
+    mediaGrid.innerHTML = list.map((item) => `
+      <button type="button" class="activity-thumb-card" data-url="${esc(item.url)}" data-name="${esc(item.name)}" data-type="${esc(item.media_type)}"
+        style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.55);color:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s">
+        <div style="position:relative;width:100%;aspect-ratio:16/10;border-radius:6px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center">
+          <img src="${esc(item.thumb_url)}" alt="${esc(item.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">
+          <span style="position:absolute;bottom:5px;right:5px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(2,6,23,0.82);color:${item.media_type === "video" ? "#38bdf8" : "#4ade80"};border:1px solid rgba(255,255,255,0.12)">
+            ${item.media_type === "video" ? "▶ MP4" : "IMG"}
+          </span>
+        </div>
+        <div class="mono small" style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(item.name)}">${esc(item.stem || item.name)}</div>
+        <div class="small muted" style="font-size:11px">${item.size_mb.toFixed(1)} MB</div>
+      </button>
+    `).join("");
+
+    mediaGrid.querySelectorAll(".activity-thumb-card").forEach((card) => {
+      card.onclick = () => {
+        const url = card.getAttribute("data-url");
+        const name = card.getAttribute("data-name") || "media";
+        const mtype = card.getAttribute("data-type") || "video";
+        if (!url) return;
+        if (recPlayerWrap) recPlayerWrap.style.display = "flex";
+        if (recTitle) recTitle.textContent = name;
+        if (recDl) { recDl.href = url; recDl.setAttribute("download", name); }
+        if (mtype === "image") {
+          if (recPlayer) { recPlayer.pause(); recPlayer.style.display = "none"; recPlayer.removeAttribute("src"); }
+          if (recImgPreview) { recImgPreview.src = url; recImgPreview.style.display = "block"; }
+        } else {
+          if (recImgPreview) { recImgPreview.style.display = "none"; recImgPreview.removeAttribute("src"); }
+          if (recPlayer) { recPlayer.style.display = "block"; recPlayer.src = url; recPlayer.play().catch(() => {}); }
+        }
+        recPlayerWrap?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      };
+    });
+  };
+
+  if (recClose) {
+    recClose.onclick = () => {
+      if (recPlayer) { recPlayer.pause(); recPlayer.removeAttribute("src"); recPlayer.style.display = "none"; }
+      if (recImgPreview) { recImgPreview.removeAttribute("src"); recImgPreview.style.display = "none"; }
+      if (recPlayerWrap) recPlayerWrap.style.display = "none";
+    };
+  }
+  el.querySelectorAll(".activity-media-filter").forEach((btn) => {
     btn.onclick = () => {
-      const url = btn.getAttribute("data-url");
-      const name = btn.getAttribute("data-name") || "recording.mp4";
-      if (!url || !recPlayer) return;
-      if (recPlayerWrap) recPlayerWrap.style.display = "flex";
-      if (recTitle) recTitle.textContent = name;
-      if (recDl) { recDl.href = url; recDl.setAttribute("download", name); }
-      recPlayer.src = url;
-      recPlayer.play().catch(() => {});
+      mediaFilter = btn.getAttribute("data-filter") || "all";
+      el.querySelectorAll(".activity-media-filter").forEach((b) => b.classList.toggle("on", b === btn));
+      renderMediaGrid();
     };
   });
+  renderMediaGrid();
 
   const load = async () => {
 
@@ -8997,9 +9053,7 @@ PAGES.settings = async (el) => {
 
     $("button", bar).onclick = async (e) => {
 
-      const lineVal = editor.value();
-
-      if (!lineVal) {
+      if (typeof editor !== "undefined" && editor?.value && !editor.value()) {
 
         toast("Please draw a line or select a preset before saving", "warn");
 
@@ -9057,6 +9111,14 @@ PAGES.settings = async (el) => {
 
         <label class="field"><span>Closes</span><input type="time" id="sClose" value="${esc(s["site.close_time"] || "21:00")}"></label></div></div>
 
+      <div class="card"><div class="card-head"><h2>Media &amp; Asset Folders</h2><span class="sub">Displayed as thumbnails in Activity</span></div><div class="card-body stack">
+        <div class="grid-form">
+          <label class="field" style="grid-column:1/-1"><span>Recordings folder path</span><input type="text" id="sRecDir" class="mono" value="${esc(s["activity.recordings_dir"] || "")}" placeholder="Leave empty for default data/session_recordings"></label>
+          <label class="field" style="grid-column:1/-1"><span>Screenshots folder path</span><input type="text" id="sShotDir" class="mono" value="${esc(s["activity.screenshots_dir"] || "")}" placeholder="e.g. C:\\path\\to\\screenshots"></label>
+        </div>
+        <div class="small muted">Subfolders inside these paths are ignored — only top-level video (.mp4/.webm/.mov) and image (.jpg/.png/.webp) files are shown.</div>
+      </div></div>
+
       <div class="card"><div class="card-head"><h2>Unique visitors</h2></div><div class="card-body stack">
 
         <label class="switch"><input type="checkbox" id="sUnique" ${s["site.unique_visitor_tracking"] === "1" ? "checked" : ""}><span>Count distinct visitors per day</span></label>
@@ -9066,7 +9128,8 @@ PAGES.settings = async (el) => {
     saveBar(body, () => ({
       "mode.operating": $("input[name='opMode']:checked", body)?.value || "production",
       "site.name": $("#sName").value.trim(), "site.open_time": $("#sOpen").value, "site.close_time": $("#sClose").value,
-
+      "activity.recordings_dir": ($("#sRecDir", body)?.value || "").trim(),
+      "activity.screenshots_dir": ($("#sShotDir", body)?.value || "").trim(),
       "site.unique_visitor_tracking": $("#sUnique").checked ? "1" : "0"
     }), refreshChrome);
 
