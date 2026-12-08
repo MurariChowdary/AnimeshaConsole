@@ -90,7 +90,13 @@ svg.icon { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: no
 .sidebar {
   background: var(--sidebar); color: var(--sidebar-ink); display: flex; flex-direction: column;
   position: sticky; top: 0; height: 100vh; padding: 18px 14px;
+  overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: rgba(148, 163, 184, .35) transparent;
 }
+.sidebar::-webkit-scrollbar { width: 6px; }
+.sidebar::-webkit-scrollbar-track { background: transparent; }
+.sidebar::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, .35); border-radius: 999px; }
+.sidebar::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, .55); }
 .brand { display: flex; align-items: center; gap: 11px; padding: 4px 8px 22px; }
 .brand-mark {
   width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
@@ -406,7 +412,7 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
    scrolling strip of icons across the top, and grids fall to one column. */
 @media (max-width: 900px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-  .sidebar { position: sticky; top: 0; height: auto; z-index: 30; padding: 8px 10px; flex-direction: row; align-items: center; gap: 8px; }
+  .sidebar { position: sticky; top: 0; height: auto; overflow-y: visible; z-index: 30; padding: 8px 10px; flex-direction: row; align-items: center; gap: 8px; }
   .brand { padding: 0 8px 0 2px; }
   .brand > div:last-child, .nav-label, .sidebar-foot, .nav .count { display: none; }
   .nav { flex-direction: row; overflow-x: auto; gap: 2px; }
