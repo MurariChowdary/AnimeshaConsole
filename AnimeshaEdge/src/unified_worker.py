@@ -134,6 +134,40 @@ class TelemetryStreamer(FrameStreamer):
         return Handler
 
 
+def _draw_counting_line_with_arrows(img, ln, fw: int, fh: int, in_side: int = 1, thickness: int = 2) -> None:
+    """Draw the counting line plus perpendicular IN / OUT directional arrows & pill labels."""
+    p1 = (int(ln.x1 * fw), int(ln.y1 * fh))
+    p2 = (int(ln.x2 * fw), int(ln.y2 * fh))
+    cv2.line(img, p1, p2, (0, 165, 255), thickness, cv2.LINE_AA)
+
+    nx = float(ln.nx) * float(in_side)
+    ny = float(ln.ny) * float(in_side)
+    dx = p2[0] - p1[0]
+    dy = p2[1] - p1[1]
+    line_len = max(1.0, (dx * dx + dy * dy) ** 0.5)
+    tx, ty = dx / line_len, dy / line_len
+
+    mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+    arrow_px = max(42, int(min(fw, fh) * 0.08))
+    off = max(18, int(min(fw, fh) * 0.03))
+
+    def _draw_dir_badge(origin_x: float, origin_y: float, d_x: float, d_y: float, text: str, bgr_color: tuple[int, int, int]) -> None:
+        s_pt = (int(round(origin_x - d_x * arrow_px * 0.25)), int(round(origin_y - d_y * arrow_px * 0.25)))
+        e_pt = (int(round(origin_x + d_x * arrow_px)), int(round(origin_y + d_y * arrow_px)))
+        cv2.arrowedLine(img, s_pt, e_pt, bgr_color, max(2, thickness), cv2.LINE_AA, tipLength=0.35)
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.58, 2)
+        lx = int(round(e_pt[0] + d_x * (tw * 0.5 + 10) - tw * 0.5))
+        ly = int(round(e_pt[1] + d_y * (th + 10) + th * 0.5))
+        lx = max(10, min(fw - tw - 14, lx))
+        ly = max(th + 12, min(fh - 10, ly))
+        cv2.rectangle(img, (lx - 6, ly - th - 6), (lx + tw + 6, ly + 6), (15, 23, 42), -1)
+        cv2.rectangle(img, (lx - 6, ly - th - 6), (lx + tw + 6, ly + 6), bgr_color, 1)
+        cv2.putText(img, text, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.58, bgr_color, 2, cv2.LINE_AA)
+
+    _draw_dir_badge(mx - tx * off, my - ty * off, nx, ny, "IN", (128, 222, 74))
+    _draw_dir_badge(mx + tx * off, my + ty * off, -nx, -ny, "OUT", (248, 189, 56))
+
+
 def _resolve_virtual_line(camera_line: Optional[dict], preset_name: str, counting_cfg: dict) -> VirtualLine:
     if isinstance(camera_line, dict) and camera_line.get("p1") and camera_line.get("p2"):
         p1 = camera_line["p1"]
@@ -486,8 +520,10 @@ class UnifiedCameraWorker:
         snap_fname = f"cross_{evt.track_id}_{direction_lower}_{int(time.time()*1000)}.jpg"
         annotated = frame.copy()
         if self.counting_engine:
-            ln = self.counting_engine.line
-            cv2.line(annotated, (int(ln.x1 * fw), int(ln.y1 * fh)), (int(ln.x2 * fw), int(ln.y2 * fh)), (0, 180, 255), 3)
+            _draw_counting_line_with_arrows(
+                annotated, self.counting_engine.line, fw, fh,
+                in_side=getattr(self.counting_engine, "in_direction_side", 1), thickness=3,
+            )
         cv2.rectangle(annotated, (x1, y1), (x2, y2), (34, 197, 94), 3)
         cv2.putText(annotated, f"#{evt.track_id} {evt.class_name} | {evt.direction}", (x1, max(18, y1 - 8)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (34, 197, 94), 2, cv2.LINE_AA)
@@ -862,8 +898,10 @@ class UnifiedCameraWorker:
                         rx1, ry1, rx2, ry2 = self.roi_box.to_pixel(fw, fh)
                         cv2.rectangle(ann, (rx1, ry1), (rx2, ry2), (34, 197, 94), 2)
                     if self.counting_engine:
-                        ln = self.counting_engine.line
-                        cv2.line(ann, (int(ln.x1 * fw), int(ln.y1 * fh)), (int(ln.x2 * fw), int(ln.y2 * fh)), (0, 165, 255), 2)
+                        _draw_counting_line_with_arrows(
+                            ann, self.counting_engine.line, fw, fh,
+                            in_side=getattr(self.counting_engine, "in_direction_side", 1), thickness=2,
+                        )
                     if self.face_stage is not None and face_frame is not None:
                         try:
                             self.face_stage.draw(ann, face_frame)
