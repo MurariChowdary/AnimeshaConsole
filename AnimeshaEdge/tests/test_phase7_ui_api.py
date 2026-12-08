@@ -271,8 +271,14 @@ def test_people_day_and_face_events_and_worker_tracker():
             crop = face_dir / "103001_Unknown-001.jpg"
             crop.write_bytes(b"\xff\xd8\xff\xe0crop")
             rel_crop = f"data/faces/{day_str}/103001_Unknown-001.jpg"
-            elog.record(name="Unknown-001", similarity=0.61, camera_id="cam-door", save=lambda _t: rel_crop)
-            elog.record(name="Alice", similarity=0.82, camera_id="cam-door")
+            elog.record(
+                name="Unknown-001", similarity=0.61, camera_id="cam-door",
+                save=lambda _t: rel_crop, expression="Happy", expression_score=0.91,
+            )
+            elog.record(
+                name="Alice", similarity=0.82, camera_id="cam-door",
+                expression="Neutral", expression_score=0.88,
+            )
 
             conn = sqlite3.connect(str(db_path))
             conn.row_factory = sqlite3.Row
@@ -287,13 +293,21 @@ def test_people_day_and_face_events_and_worker_tracker():
             vis_ev = [e for e in d_res["events"] if e["track_id"] == 42][0]
             assert vis_ev["snapshot"] == f"data/snapshots/cam-door/cross_42_in_{ts_ms}.jpg"
             assert vis_ev["matched_face"] == "Unknown-001"
+            assert vis_ev["expression"] == "Happy"
+            assert "Happy" in d_res["available_expressions"]
 
             f_vis = face_events(conn, lock, data_dir, known_dir, "Unknown-001")
             assert f_vis["profile"]["kind"] == "visitor"
             assert f_vis["profile"]["sightings_count"] == 1
             assert f_vis["profile"]["crossings_count"] == 1
             assert f_vis["profile"]["in_count"] == 1
+            assert f_vis["profile"]["dominant_expression"] == "Happy"
             assert any(e["event_kind"] == "crossing" and e["direction"] == "in" for e in f_vis["events"])
+
+            f_expr = face_events(conn, lock, data_dir, known_dir, "Unknown-001", expression="Happy")
+            assert len(f_expr["events"]) == 2
+            f_none = face_events(conn, lock, data_dir, known_dir, "Unknown-001", expression="Angry")
+            assert len(f_none["events"]) == 0
 
             f_dir = face_events(conn, lock, data_dir, known_dir, "Unknown-001", direction="in", event_kind="crossing")
             assert len(f_dir["events"]) == 1
@@ -327,6 +341,7 @@ def test_people_day_and_face_events_and_worker_tracker():
 
     # 2. Verify UnifiedCameraWorker._configure_tracker_runtime propagates to HungarianVelocityTracker
     dummy_worker = UnifiedCameraWorker.__new__(UnifiedCameraWorker)
+    dummy_worker.ai_config = {"purpose": "people_counting"}
     dummy_worker.tracker = HungarianVelocityTracker(min_hits_to_confirm=3, max_lost_frames=15)
     dummy_worker._configure_tracker_runtime({
         "high_threshold": 0.42,
@@ -339,6 +354,30 @@ def test_people_day_and_face_events_and_worker_tracker():
     assert dummy_worker.tracker.min_hits_to_confirm == 2
     assert dummy_worker.tracker.max_lost_frames == 10
     assert dummy_worker.tracker.high_threshold == 0.42
+    assert dummy_worker.tracker.max_zero_iou_dist == 0.42
+
+    # 3. Verify allow_reverse_recross counts IN then return OUT on same continuous person track
+    from src.ai.base import BoundingBox, Detection
+    from src.geometry.crossing_engine import DirectionalCountingEngine
+    from src.geometry.virtual_line import VirtualLine
+
+    trk = HungarianVelocityTracker(high_threshold=0.3, min_hits_to_confirm=1, max_zero_iou_dist=0.45)
+    eng = DirectionalCountingEngine(
+        line=VirtualLine(0.5, 0.0, 0.5, 1.0, margin_norm=0.02),
+        stationary_suppression_enabled=False,
+        min_hits_before_crossing=2,
+        in_direction_side=-1,
+        allow_reverse_recross=True,
+        recross_cooldown_sec=1.0,
+    )
+    # Person walks x=0.35 -> 0.45 -> 0.65 (IN at t=2.0), pauses, walks back x=0.65 -> 0.35 (OUT at t=5.0)
+    evts = []
+    for t_val, cx in [(0.0, 0.35), (1.0, 0.42), (2.0, 0.65), (3.5, 0.62), (5.0, 0.35)]:
+        det = Detection(BoundingBox(cx - 0.05, 0.2, cx + 0.05, 0.8), 0, "person", 0.9)
+        tracks = trk.update([det], timestamp=t_val)
+        assert len(tracks) == 1 and tracks[0].track_id == 1, f"track broke at cx={cx}"
+        evts.extend(eng.update(tracks, timestamp=t_val))
+    assert [e.direction for e in evts] == ["IN", "OUT"], f"expected IN then OUT, got {evts}"
 
 
 if __name__ == "__main__":

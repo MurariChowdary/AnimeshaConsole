@@ -307,6 +307,8 @@ class UnifiedCameraWorker:
                 stationary_suppression_enabled=bool(trk_cfg.get("stationary_suppression_enabled", True)),
                 min_displacement_norm=float(trk_cfg.get("min_displacement_norm", 0.03)),
                 min_hits_before_crossing=int(cnt_cfg.get("min_hits_before_crossing", 3)),
+                allow_reverse_recross=(norm_cfg.get("purpose") == "people_counting"),
+                recross_cooldown_sec=float(cnt_cfg.get("recross_cooldown_sec", 1.5)),
             )
         else:
             self.counting_engine = None
@@ -626,6 +628,10 @@ class UnifiedCameraWorker:
                 setattr(self.tracker, "max_lost_frames", max(4, min(30, int(round(float(trk_cfg["max_age_seconds"]) * 8)))))
         if hasattr(self.tracker, "class_aware") and "class_aware" in trk_cfg:
             setattr(self.tracker, "class_aware", bool(trk_cfg["class_aware"]))
+        if hasattr(self.tracker, "max_zero_iou_dist"):
+            purpose = (self.ai_config or {}).get("purpose", "")
+            default_cap = 0.42 if purpose == "people_counting" else 0.22
+            setattr(self.tracker, "max_zero_iou_dist", float(trk_cfg.get("max_zero_iou_dist", default_cap)))
 
     def _reset_transient_tracking_state(self) -> None:
         """Reset transient tracks & preview buffers after stream recovery without losing committed counts."""
@@ -808,17 +814,21 @@ class UnifiedCameraWorker:
                     loop_perf = time.perf_counter()
                     last_face_at = getattr(self, "_last_face_process_at", 0.0)
                     last_face_frame = getattr(self, "_last_face_frame", None)
+                    cur_track_ids = {t.track_id for t in tracks}
+                    prev_track_ids = getattr(self, "_last_face_track_ids", set())
+                    new_arrival = bool(cur_track_ids - prev_track_ids)
+                    self._last_face_track_ids = cur_track_ids
                     if tracks:
-                        # Throttle YuNet+SFace on CPU (~2.5 Hz) to avoid dragging footfall FPS < 1 FPS;
-                        # crossings still force on-demand recognition if stale.
-                        if (loop_perf - last_face_at) >= 0.4:
+                        # Run FaceStage on new track arrival or every 2.0s so YuNet+SFace+FER
+                        # does not choke every detection frame on CPU (crossings also run on-demand).
+                        if new_arrival or (loop_perf - last_face_at) >= 2.0:
                             try:
                                 face_frame = self.face_stage.process(frame, loop_perf)
                                 self._last_face_process_at = loop_perf
                                 self._last_face_frame = face_frame
                             except Exception as fe:
                                 log.debug(f"[{self.slot}] FaceStage process skipped frame: {fe}")
-                        elif last_face_frame is not None and (loop_perf - last_face_at) <= 0.65:
+                        elif last_face_frame is not None and (loop_perf - last_face_at) <= 2.4:
                             face_frame = last_face_frame
                     else:
                         self._last_face_frame = None

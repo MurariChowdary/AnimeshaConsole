@@ -46,7 +46,9 @@ class DirectionalCountingEngine:
                  min_velocity_norm_per_sec: float = 0.015,  # Slow movement floor (e.g. 1.5% frame / sec)
                  min_active_time_sec: float = 0.20,  # Minimum track existence time before crossing
                  min_hits_before_crossing: int = 3,
-                 in_direction_side: int = 1):  # Crossing from -1 to +1 is defined as "IN"
+                 in_direction_side: int = 1,  # Crossing from -1 to +1 is defined as "IN"
+                 allow_reverse_recross: bool = False,
+                 recross_cooldown_sec: float = 1.5):
         self.line = line
         self.stationary_suppression_enabled = stationary_suppression_enabled
         self.min_displacement_norm = min_displacement_norm
@@ -54,6 +56,8 @@ class DirectionalCountingEngine:
         self.min_active_time_sec = min_active_time_sec
         self.min_hits_before_crossing = min_hits_before_crossing
         self.in_direction_side = in_direction_side
+        self.allow_reverse_recross = allow_reverse_recross
+        self.recross_cooldown_sec = recross_cooldown_sec
 
         self.total_count = 0
         self.in_count = 0
@@ -75,10 +79,15 @@ class DirectionalCountingEngine:
         new_crossings: List[CrossingEvent] = []
 
         for track in tracks:
-            # 1. User Safeguard 2: Track-specific crossing state check
-            # If this specific track has already been counted in this transit, ignore it
+            # 1. Track-specific crossing gate:
+            # Conveyor mode counts each track once; doorway people counting allows
+            # a continuous person track that later walks back across the line
+            # (after recross_cooldown_sec) to trigger the opposite direction.
             if track.is_counted:
-                continue
+                if not self.allow_reverse_recross:
+                    continue
+                if track.counted_timestamp is not None and (ts - float(track.counted_timestamp)) < self.recross_cooldown_sec:
+                    continue
 
             # Must have minimum history
             if track.hits < self.min_hits_before_crossing:

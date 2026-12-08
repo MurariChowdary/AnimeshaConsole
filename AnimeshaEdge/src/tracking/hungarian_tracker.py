@@ -29,7 +29,8 @@ class HungarianVelocityTracker(BaseTracker):
                  iou_gate_birth: float = 0.10,
                  birth_travel_widths_per_sec: float = 12.0,
                  max_lost_frames: int = 15,
-                 min_hits_to_confirm: int = 2):
+                 min_hits_to_confirm: int = 2,
+                 max_zero_iou_dist: float = 0.22):
         self.high_threshold = high_threshold
         self.low_threshold = low_threshold
         self.iou_gate = iou_gate
@@ -37,6 +38,7 @@ class HungarianVelocityTracker(BaseTracker):
         self.birth_travel_widths_per_sec = birth_travel_widths_per_sec
         self.max_lost_frames = max_lost_frames
         self.min_hits_to_confirm = min_hits_to_confirm
+        self.max_zero_iou_dist = max_zero_iou_dist
 
         self._next_id = 1
         self._tracks: Dict[int, TrackedObject] = {}
@@ -116,17 +118,22 @@ class HungarianVelocityTracker(BaseTracker):
                     if not same_family and track.class_id != det.class_id:
                         continue
 
-                iou = pred_b.iou(det.box)
-                dist = ((pred_b.center[0] - det.box.center[0])**2 + (pred_b.center[1] - det.box.center[1])**2)**0.5
-                # Cap zero-IoU jump distance so distant upstream/downstream bags cannot swap IDs on wide boxes or large strides
-                max_allowed = min(0.22, max(0.08, pred_b.width * self.birth_travel_widths_per_sec * dt))
+                iou = max(pred_b.iou(det.box), track.box.iou(det.box))
+                dist_pred = ((pred_b.center[0] - det.box.center[0])**2 + (pred_b.center[1] - det.box.center[1])**2)**0.5
+                dist_raw = ((track.box.center[0] - det.box.center[0])**2 + (track.box.center[1] - det.box.center[1])**2)**0.5
+                cap = float(getattr(self, "max_zero_iou_dist", 0.22))
+                # Bidirectional subjects (people turning around at a doorway) compare against
+                # both extrapolated and last raw position so velocity overshoot never breaks tracks.
+                dist = min(dist_pred, dist_raw) if cap > 0.25 else dist_pred
+                # Cap zero-IoU jump distance (tight 0.22 on conveyor belts; configurable higher for doorway walkers at ~1-2 FPS)
+                max_allowed = min(cap, max(0.08, pred_b.width * self.birth_travel_widths_per_sec * dt))
 
                 if iou >= gate:
                     cost_matrix[i, j] = 1.0 - iou
                 elif track.hits < 2 and dist <= max_allowed:
                     cost_matrix[i, j] = 1.0 + dist
-                elif dist <= max_allowed * 0.75:
-                    # Allow velocity-gated distance matching if IoU degraded due to rapid speed changes
+                elif dist <= (max_allowed if cap > 0.25 else max_allowed * 0.75):
+                    # Allow distance-gated matching if IoU degraded due to rapid speed changes or turn-arounds
                     cost_matrix[i, j] = 2.0 + dist
 
         row_ind, col_ind = linear_sum_assignment(cost_matrix)

@@ -206,7 +206,8 @@ class YOLOXObjectDetector(ObjectDetectorProvider):
     def load(self, model_path: str, **kwargs) -> bool:
         try:
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 2
+            opts.intra_op_num_threads = min(8, os.cpu_count() or 4)
+            opts.inter_op_num_threads = 1
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self.session = ort.InferenceSession(model_path, opts, providers=["CPUExecutionProvider"])
             self.model_path = model_path
@@ -398,7 +399,11 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
     def load(self, model_path: str, **kwargs) -> bool:
         try:
             opts = ort.SessionOptions()
-            opts.intra_op_num_threads = 2
+            # Empirically on multi-core CPUs, 4 intra-op threads outperforms 2 or 6+ threads
+            # by avoiding hyperthread contention in YOLO-World dynamic convolutions.
+            opts.intra_op_num_threads = 4 if (os.cpu_count() or 4) >= 4 else 2
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             self.session = ort.InferenceSession(model_path, opts, providers=["CPUExecutionProvider"])
             self.model_path = model_path
 

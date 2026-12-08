@@ -3419,9 +3419,28 @@ PAGES.people = async (el) => {
   let tab = hashParams.get("tab") || "faces";
   let selectedDay = hashParams.get("day") || null;
   let selectedFace = hashParams.get("face") || null;
-  let days = 1, kind = "all";
+  let days = 1, kind = "all", exprFilter = "all";
   let dayViewMode = "log";
   let faceViewMode = "log";
+  const mergePicked = new Set();
+
+  const exprEmoji = {
+    Happy: "😊",
+    Neutral: "😐",
+    Surprised: "😮",
+    Sad: "😔",
+    Angry: "😠",
+    Disgusted: "😖",
+    Fearful: "😨",
+    Contempt: "😏",
+  };
+  const exprBadge = (expr, score) => {
+    if (!expr) return "";
+    const iconTxt = exprEmoji[expr] || "🙂";
+    const pct = score != null ? ` ${Math.round(score * 100)}%` : "";
+    const cls = expr === "Happy" ? "ok" : (expr === "Angry" || expr === "Sad" ? "warn" : "ghost");
+    return `<span class="badge sm ${cls}" title="Detected facial expression">${iconTxt} ${esc(expr)}${pct}</span>`;
+  };
 
   const wirePeopleZoom = (container, items, galleryTitle, gallerySub) => {
     const gallery = (items || []).filter((it) => it.snapshot).map((it, idx) => ({
@@ -3464,7 +3483,7 @@ PAGES.people = async (el) => {
             ${ev.snapshot ? `<img src="${media(ev.snapshot)}" loading="lazy" onerror="this.remove()">` : `<div style="position:absolute;inset:0;display:grid;place-items:center">${icon("face")}</div>`}
           </div>
           <div class="grid-report-footer">
-            <span>${ev.kind === "staff" ? "Staff" : (ev.event_kind === "sighting" ? `Sim ${ev.similarity != null ? Math.round(ev.similarity * 100) + "%" : "—"}` : "Visitor")}</span>
+            <span>${ev.expression ? exprBadge(ev.expression, ev.expression_score) : (ev.kind === "staff" ? "Staff" : (ev.event_kind === "sighting" ? `Sim ${ev.similarity != null ? Math.round(ev.similarity * 100) + "%" : "—"}` : "Visitor"))}</span>
             <span>${ev.track_id != null ? `Track #${ev.track_id}` : (ev.ts ? new Date(ev.ts).toLocaleDateString("en-IN", { day: "numeric", month: "short" }) : "")}</span>
           </div>
         </div>`;
@@ -3477,6 +3496,7 @@ PAGES.people = async (el) => {
     let fDir = "all";
     let fKind = "all";
     let fCam = "all";
+    let fExpr = "all";
     let fQuery = "";
     let dayData = null;
 
@@ -3489,14 +3509,17 @@ PAGES.people = async (el) => {
     const paintDay = () => {
       const s = dayData.summary || {};
       const rawAll = dayData.events || [];
+      const availExpr = dayData.available_expressions || [];
+      const exprCounts = dayData.expressions_summary || {};
       const byType = rawAll.filter((ev) => fType === "all" ? true : (fType === "sightings" ? ev.event_kind === "sighting" : ev.event_kind === "crossing"));
       const filterDay = () => byType.filter((ev) => {
         if (fCam !== "all" && ev.camera_id !== fCam) return false;
         if (fDir !== "all" && (ev.direction || "") !== fDir) return false;
         if (fKind !== "all" && ev.kind !== fKind) return false;
+        if (fExpr !== "all" && (ev.expression || "").toLowerCase() !== fExpr.toLowerCase()) return false;
         if (fQuery.trim()) {
           const ql = fQuery.trim().toLowerCase();
-          const hay = `${ev.display_name || ""} ${ev.matched_face || ""} ${ev.camera_id || ""} #${ev.track_id ?? ""} ${ev.ts || ""}`.toLowerCase();
+          const hay = `${ev.display_name || ""} ${ev.matched_face || ""} ${ev.expression || ""} ${ev.camera_id || ""} #${ev.track_id ?? ""} ${ev.ts || ""}`.toLowerCase();
           if (!hay.includes(ql)) return false;
         }
         return true;
@@ -3555,6 +3578,10 @@ PAGES.people = async (el) => {
                 <button class="${fKind === "staff" ? "on" : ""}" data-kind="staff">Staff</button>
               </div>
               ${cams.length > 1 ? `<select id="dayCamFilter" class="input" style="width:auto;min-width:140px"><option value="all">All cameras</option>${cams.map((c) => `<option value="${esc(c)}" ${fCam === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>` : ""}
+              <select id="dayExprFilter" class="input" style="width:auto;min-width:150px">
+                <option value="all">All expressions</option>
+                ${availExpr.map((ex) => `<option value="${esc(ex)}" ${fExpr === ex ? "selected" : ""}>${exprEmoji[ex] || ""} ${esc(ex)} (${exprCounts[ex] || 0})</option>`).join("")}
+              </select>
               <input id="daySearchInput" class="input" type="search" placeholder="Filter track, person, time…" value="${esc(fQuery)}" style="width:190px">
             </div>
           </div>
@@ -3582,7 +3609,7 @@ PAGES.people = async (el) => {
                 : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
               <td style="white-space:nowrap"><div><b>${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : "—"}</b></div><div class="sub small">${ev.provisional ? "Provisional" : (ev.event_kind === "sighting" ? "Face sighting" : "Line crossing")}</div></td>
               <td class="font-mono text-muted">${ev.track_id != null ? `#${ev.track_id}` : "—"}</td>
-              <td><div style="font-weight:700">${esc(ev.display_name || "Visitor")}</div>${ev.matched_face ? `<div class="sub small"><a href="#/people?tab=faces&face=${encodeURIComponent(ev.matched_face)}" class="link" data-jump-face="${esc(ev.matched_face)}">Inspect ${esc(ev.matched_face)} →</a></div>` : ""}</td>
+              <td><div style="font-weight:700">${esc(ev.display_name || "Visitor")} ${exprBadge(ev.expression, ev.expression_score)}</div>${ev.matched_face ? `<div class="sub small"><a href="#/people?tab=faces&face=${encodeURIComponent(ev.matched_face)}" class="link" data-jump-face="${esc(ev.matched_face)}">Inspect ${esc(ev.matched_face)} →</a></div>` : ""}</td>
               <td>${ev.kind === "staff" ? `<span class="badge brand">Staff</span>` : `<span class="badge info">Visitor</span>`}</td>
               <td>${ev.direction === "in" ? `<span class="badge ok">${icon("in")}IN</span>` : (ev.direction === "out" ? `<span class="badge info">${icon("out")}OUT</span>` : `<span class="badge ghost">—</span>`)}</td>
               <td class="font-mono small">${esc(ev.camera_id || "—")}</td>
@@ -3610,6 +3637,8 @@ PAGES.people = async (el) => {
       $$("#dayKindSeg [data-kind]", body).forEach((b) => b.onclick = () => { fKind = b.dataset.kind; paintDay(); });
       const camSel = $("#dayCamFilter", body);
       if (camSel) camSel.onchange = () => { fCam = camSel.value; paintDay(); };
+      const exprSel = $("#dayExprFilter", body);
+      if (exprSel) exprSel.onchange = () => { fExpr = exprSel.value; paintDay(); };
       const qInput = $("#daySearchInput", body);
       if (qInput) qInput.oninput = () => { fQuery = qInput.value; renderListRegion(); };
     };
@@ -3622,8 +3651,10 @@ PAGES.people = async (el) => {
     let fKind = "all";
     let fDir = "all";
     let fCam = "all";
+    let fExpr = "all";
     let fSnapOnly = false;
     let fQuery = "";
+    let faceShowLimit = 100;
     let faceData = null;
 
     const loadFace = async () => {
@@ -3637,21 +3668,24 @@ PAGES.people = async (el) => {
       const allEv = faceData.events || [];
       const availDays = faceData.available_days || [];
       const availCams = faceData.available_cameras || [];
+      const availExpr = faceData.available_expressions || [];
+      const exprCounts = p.expressions || {};
       const filterEvents = () => allEv.filter((ev) => {
         if (fDay !== "all" && ev.date !== fDay) return false;
         if (fKind !== "all" && ev.event_kind !== fKind) return false;
         if (fDir !== "all" && (ev.direction || "") !== fDir) return false;
         if (fCam !== "all" && ev.camera_id !== fCam) return false;
+        if (fExpr !== "all" && (ev.expression || "").toLowerCase() !== fExpr.toLowerCase()) return false;
         if (fSnapOnly && !ev.snapshot) return false;
         if (fQuery.trim()) {
           const ql = fQuery.trim().toLowerCase();
-          const hay = `${ev.name || ""} ${ev.camera_id || ""} ${ev.ts || ""} ${ev.direction || ""} ${ev.candidate || ""} #${ev.track_id ?? ""}`.toLowerCase();
+          const hay = `${ev.name || ""} ${ev.expression || ""} ${ev.camera_id || ""} ${ev.ts || ""} ${ev.direction || ""} ${ev.candidate || ""} #${ev.track_id ?? ""}`.toLowerCase();
           if (!hay.includes(ql)) return false;
         }
         return true;
       });
       const filtered = filterEvents();
-      const hasActiveFilter = fDay !== "all" || fKind !== "all" || fDir !== "all" || fCam !== "all" || fSnapOnly || !!fQuery.trim();
+      const hasActiveFilter = fDay !== "all" || fKind !== "all" || fDir !== "all" || fCam !== "all" || fExpr !== "all" || fSnapOnly || !!fQuery.trim();
 
       body.innerHTML = `
         <div class="row wrap" style="margin-bottom:16px;gap:10px;align-items:center">
@@ -3676,6 +3710,7 @@ PAGES.people = async (el) => {
                 <h2 style="margin:0">${esc(p.name || faceName)}</h2>
                 <span class="badge ${p.kind === "staff" ? "brand" : "info"}">${p.kind === "staff" ? "Staff" : "Visitor"}</span>
                 <span class="badge ghost">${num(p.total_events || 0)} events</span>
+                ${exprBadge(p.dominant_expression)}
               </div>
               <div class="muted small">First seen: <b>${p.first_seen ? new Date(p.first_seen).toLocaleString("en-IN") : "—"}</b> · Last seen: <b>${p.last_seen ? new Date(p.last_seen).toLocaleString("en-IN") : "—"}</b></div>
               <div class="row wrap" style="gap:14px;margin-top:8px;font-size:13px">
@@ -3712,6 +3747,10 @@ PAGES.people = async (el) => {
                 <option value="all">All cameras (${availCams.length})</option>
                 ${availCams.map((c) => `<option value="${esc(c)}" ${fCam === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
               </select>
+              <select id="faceExprFilter" class="input" style="width:auto;min-width:150px">
+                <option value="all">All expressions</option>
+                ${availExpr.map((ex) => `<option value="${esc(ex)}" ${fExpr === ex ? "selected" : ""}>${exprEmoji[ex] || ""} ${esc(ex)} (${exprCounts[ex] || 0})</option>`).join("")}
+              </select>
               <label class="row" style="gap:6px;font-size:12.5px;cursor:pointer;user-select:none">
                 <input type="checkbox" id="faceSnapOnly" ${fSnapOnly ? "checked" : ""}> With snapshot
               </label>
@@ -3724,19 +3763,26 @@ PAGES.people = async (el) => {
 
       const renderFaceListRegion = () => {
         const cur = filterEvents();
+        const visible = cur.slice(0, faceShowLimit);
         const sumEl = $("#faceFilterSummary", body);
-        if (sumEl) sumEl.textContent = `Showing ${cur.length} of ${allEv.length} events`;
+        if (sumEl) sumEl.textContent = cur.length > visible.length
+          ? `Showing ${visible.length} of ${cur.length} matching events (${allEv.length} total)`
+          : `Showing ${cur.length} of ${allEv.length} events`;
         const host = $("#faceEventsContent", body);
         if (!host) return;
+        const moreBar = cur.length > visible.length ? `<div class="row" style="justify-content:center;gap:8px;padding:12px 16px;border-top:1px solid var(--line)">
+          <button class="btn sm" id="faceShowMoreBtn">Show next ${Math.min(200, cur.length - visible.length)}</button>
+          <button class="btn sm ghost" id="faceShowAllBtn">Show all (${cur.length})</button>
+        </div>` : "";
         if (faceViewMode === "grid") {
-          host.innerHTML = `<div class="card-body">${renderEventsGrid(cur, "No events match selected filters.")}</div>`;
+          host.innerHTML = `<div class="card-body">${renderEventsGrid(visible, "No events match selected filters.")}</div>${moreBar}`;
         } else {
           host.innerHTML = `<div class="table-wrap"><table class="table">
             <thead><tr>
               <th style="width:44px">#</th><th style="width:68px">Snapshot</th><th>Date & Time</th><th>Event Type</th>
               <th>Direction</th><th>Camera</th><th>Track / Match</th><th style="text-align:right">View</th>
             </tr></thead>
-            <tbody>${cur.map((ev, idx) => `<tr>
+            <tbody>${visible.map((ev, idx) => `<tr>
               <td class="font-mono text-muted"><b>#${idx + 1}</b></td>
               <td>${ev.snapshot
                 ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-zoom-src="${esc(ev.snapshot)}" data-zoom-title="${esc(faceName)} · ${ev.event_kind}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge">`
@@ -3745,11 +3791,13 @@ PAGES.people = async (el) => {
               <td>${ev.event_kind === "crossing" ? `<span class="badge ok">Crossing</span>` : `<span class="badge info">Sighting</span>`}${ev.link_type === "matched_time" ? ` <span class="sub small">(matched)</span>` : ""}</td>
               <td>${ev.direction === "in" ? `<span class="badge ok">${icon("in")}IN</span>` : (ev.direction === "out" ? `<span class="badge info">${icon("out")}OUT</span>` : `<span class="badge ghost">—</span>`)}</td>
               <td class="font-mono small">${esc(ev.camera_id || "—")}</td>
-              <td class="font-mono small">${ev.track_id != null ? `Track #${ev.track_id}` : (ev.similarity != null ? `${Math.round(ev.similarity * 100)}% sim` : "—")}${ev.candidate ? ` · cand: ${esc(ev.candidate)}` : ""}</td>
+              <td class="font-mono small">${ev.track_id != null ? `Track #${ev.track_id}` : (ev.similarity != null ? `${Math.round(ev.similarity * 100)}% sim` : "—")} ${exprBadge(ev.expression, ev.expression_score)}${ev.candidate ? ` · cand: ${esc(ev.candidate)}` : ""}</td>
               <td style="text-align:right">${ev.snapshot ? `<button class="btn sm icon-only ghost" data-zoom-src="${esc(ev.snapshot)}" title="View snapshot">${icon("expand")}</button>` : ""}</td>
             </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No events match your filters.</td></tr>`}</tbody>
-          </table></div>`;
+          </table></div>${moreBar}`;
         }
+        $("#faceShowMoreBtn", host)?.addEventListener("click", () => { faceShowLimit += 200; renderFaceListRegion(); });
+        $("#faceShowAllBtn", host)?.addEventListener("click", () => { faceShowLimit = cur.length; renderFaceListRegion(); });
         wirePeopleZoom(body, cur, `Face Events · ${faceName}`, `${cur.length} events`);
         $$("[data-jump-day]", host).forEach((a) => a.onclick = (e) => {
           e.preventDefault();
@@ -3777,9 +3825,10 @@ PAGES.people = async (el) => {
       $$("#faceDirSeg [data-dir]", body).forEach((b) => b.onclick = () => { fDir = b.dataset.dir; paintFace(); });
       $("#faceDayFilter", body).onchange = (e) => { fDay = e.target.value; paintFace(); };
       $("#faceCamFilter", body).onchange = (e) => { fCam = e.target.value; paintFace(); };
+      $("#faceExprFilter", body).onchange = (e) => { fExpr = e.target.value; paintFace(); };
       $("#faceSnapOnly", body).onchange = (e) => { fSnapOnly = e.target.checked; paintFace(); };
       $("#faceSearchInput", body).oninput = (e) => { fQuery = e.target.value; renderFaceListRegion(); };
-      $("#faceResetFilters", body)?.addEventListener("click", () => { fDay = "all"; fKind = "all"; fDir = "all"; fCam = "all"; fSnapOnly = false; fQuery = ""; paintFace(); });
+      $("#faceResetFilters", body)?.addEventListener("click", () => { fDay = "all"; fKind = "all"; fDir = "all"; fCam = "all"; fExpr = "all"; fSnapOnly = false; fQuery = ""; paintFace(); });
     };
 
     await loadFace();
@@ -3801,26 +3850,68 @@ PAGES.people = async (el) => {
       return;
     }
     const { faces } = await api(`/api/insights/faces?days=${days}`);
-    const shown = faces.filter((f) => kind === "all" || f.kind === kind);
+    const exprTotals = {};
+    faces.forEach((f) => {
+      if (f.expression) exprTotals[f.expression] = (exprTotals[f.expression] || 0) + 1;
+    });
+    const availExprs = Object.keys(exprTotals).sort((a, b) => exprTotals[b] - exprTotals[a]);
+    if (exprFilter !== "all" && !availExprs.includes(exprFilter)) exprFilter = "all";
+    const shown = faces.filter((f) => (kind === "all" || f.kind === kind) && (exprFilter === "all" || f.expression === exprFilter));
     const visitors = faces.filter((f) => f.kind === "visitor").length;
     body.innerHTML = `
-      <div class="row wrap" style="margin-bottom:16px">
+      <div class="row wrap" style="margin-bottom:16px;gap:10px;align-items:center">
         <div class="segmented">${[[1, "Today"], [7, "7 days"], [30, "30 days"]].map(([v, l]) => `<button data-days="${v}" class="${days === v ? "on" : ""}">${l}</button>`).join("")}</div>
         <div class="segmented">${[["all", `All ${faces.length}`], ["visitor", `Visitors ${visitors}`], ["staff", `Staff ${faces.length - visitors}`]].map(([v, l]) => `<button data-kind="${v}" class="${kind === v ? "on" : ""}">${l}</button>`).join("")}</div>
-        <span class="right muted small">Click any face card to view all events & filter history.</span></div>
+        <select id="facesExprFilter" class="input" style="width:auto;min-width:160px">
+          <option value="all">All expressions</option>
+          ${availExprs.map((ex) => `<option value="${esc(ex)}" ${exprFilter === ex ? "selected" : ""}>${exprEmoji[ex] || ""} ${esc(ex)} (${exprTotals[ex]})</option>`).join("")}
+        </select>
+        ${mergePicked.size >= 2 ? `<button class="btn sm primary" id="mergePickedBtn">${icon("users")}Merge ${mergePicked.size} selected</button>` : ""}
+        ${visitors >= 2 ? `<button class="btn sm" id="autoCleanVisitorsBtn" title="Automatically reclaim enrolled staff and fold matching Unknown IDs">Auto-clean duplicates</button>` : ""}
+        <span class="right muted small">Click a face to inspect events · select 2+ visitors to merge split IDs.</span></div>
       ${shown.length ? `<div class="grid tiles">${shown.map((f) => `
         <div class="card tile" data-open-face="${esc(f.name)}" style="cursor:pointer" title="Click to inspect all events for ${esc(f.name)}"><div class="pic">${f.image ? `<img src="${url(`/face?path=${encodeURIComponent(f.image)}`)}" loading="lazy" onerror="this.remove()">` : ""}<div class="ph">${icon("face")}</div>
-          <div class="tl"><span class="badge ${f.kind === "staff" ? "brand" : "info"}">${f.kind === "staff" ? "Staff" : "Visitor"}</span></div></div>
+          <div class="tl" style="display:flex;gap:6px;flex-wrap:wrap;max-width:calc(100% - 44px)"><span class="badge ${f.kind === "staff" ? "brand" : "info"}">${f.kind === "staff" ? "Staff" : "Visitor"}</span>${exprBadge(f.expression)}</div>
+          ${f.kind === "visitor" ? `<div style="position:absolute;top:8px;right:8px;z-index:3;background:rgba(15,23,42,0.78);padding:4px;border-radius:6px;display:flex;align-items:center" title="Select to merge visitor IDs"><input type="checkbox" data-merge-pick="${esc(f.name)}" ${mergePicked.has(f.name) ? "checked" : ""} style="width:15px;height:15px;accent-color:#38bdf8;cursor:pointer;margin:0"></div>` : ""}</div>
           <div class="info"><div class="t">${esc(f.name)}</div>
             <div class="s">${clock(f.first_seen)} – ${clock(f.last_seen)}${days > 1 ? " · " + ago(f.last_seen) : ""}</div>
             <div class="stats"><span><b>${f.sightings}</b> sightings</span><span><b>${f.cameras.length}</b> cam</span></div></div>
           <div class="acts">${f.kind === "visitor" && f.event_id ? `<button class="btn sm" data-name="${f.event_id}">${icon("tag")}Name as staff</button>` : ""}<button class="btn sm ghost" data-open-face-btn="${esc(f.name)}">Events →</button></div>
         </div>`).join("")}</div>`
-        : `<div class="card">${emptyState("face", "No faces yet", "Faces appear here once a people-counting or face-recognition camera sees a visitor or enrolled staff member.")}</div>`}`;
+        : `<div class="card">${emptyState("face", "No faces match", "Try clearing filters or wait for a people-counting camera to see a visitor or staff member.")}</div>`}`;
     $$("[data-days]", body).forEach((b) => b.onclick = () => { days = +b.dataset.days; facesTab(body); });
     $$("[data-kind]", body).forEach((b) => b.onclick = () => { kind = b.dataset.kind; facesTab(body); });
+    $("#facesExprFilter", body).onchange = (e) => { exprFilter = e.target.value; facesTab(body); };
+    $$("[data-merge-pick]", body).forEach((chk) => {
+      chk.onclick = (e) => e.stopPropagation();
+      chk.onchange = () => {
+        if (chk.checked) mergePicked.add(chk.dataset.mergePick);
+        else mergePicked.delete(chk.dataset.mergePick);
+        facesTab(body);
+      };
+    });
+    $("#mergePickedBtn", body)?.addEventListener("click", async () => {
+      const sorted = Array.from(mergePicked).sort();
+      const target = prompt(`Merge ${sorted.join(", ")} into which ID or staff name?`, sorted[0]);
+      if (!target) return;
+      try {
+        const res = await api("/api/people/merge", { sources: sorted, target: target.trim() });
+        mergePicked.clear();
+        toast(`Merged into ${target.trim()} (${res.updated_events || 0} sightings updated)`);
+        facesTab(body);
+      } catch (err) { toast(err.message, "bad"); }
+    });
+    $("#autoCleanVisitorsBtn", body)?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/people/merge", { auto: true });
+        const nRec = Object.keys(res.reclaimed || {}).length;
+        const nMrg = Object.keys(res.merged || {}).length;
+        toast(nRec + nMrg ? `Cleaned up: ${nRec} staff reclaimed, ${nMrg} visitor clusters merged` : "No close-enough duplicate clusters found at auto threshold — use checkboxes to merge manually");
+        facesTab(body);
+      } catch (err) { toast(err.message, "bad"); }
+    });
     $$("[data-open-face]", body).forEach((card) => card.onclick = (e) => {
-      if (e.target.closest("[data-name]")) return;
+      if (e.target.closest("[data-name]") || e.target.closest("[data-merge-pick]")) return;
       selectedFace = card.dataset.openFace;
       renderFaceEventsView(body, selectedFace);
     });

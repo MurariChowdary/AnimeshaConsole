@@ -395,6 +395,16 @@ def footfall(connection, lock, days: int = 14) -> dict:
     }
 
 
+def _event_select_cols(connection: sqlite3.Connection, lock: threading.Lock) -> str:
+    cols = {r[1] for r in _rows(connection, lock, "PRAGMA table_info(events)")}
+    base = "id, ts, camera_id, name, similarity, image_path, candidate"
+    if "expression" in cols:
+        base += ", expression"
+    if "expression_score" in cols:
+        base += ", expression_score"
+    return base
+
+
 def faces(connection, lock, days: float = 1.0, limit: int = 300) -> list[dict]:
     """Every distinct face seen in the window: staff by name, strangers by their id."""
     since = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
@@ -415,14 +425,36 @@ def faces(connection, lock, days: float = 1.0, limit: int = 300) -> list[dict]:
         "SELECT name, image_path, MAX(similarity) FROM events "
         "WHERE ts >= ? AND image_path IS NOT NULL GROUP BY name", (since,))}
     pictures = {**pictures_all, **pictures_win}
+
+    expr_counts_by_name: dict[str, dict[str, int]] = {}
+    latest_expr_by_name: dict[str, str] = {}
+    cols = {r[1] for r in _rows(connection, lock, "PRAGMA table_info(events)")}
+    if "expression" in cols:
+        for er in _rows(
+            connection, lock,
+            "SELECT name, expression, COUNT(*) AS cnt FROM events "
+            "WHERE ts >= ? AND name != 'Unknown' AND expression IS NOT NULL "
+            "GROUP BY name, expression ORDER BY cnt DESC", (since,),
+        ):
+            expr_counts_by_name.setdefault(er["name"], {})[er["expression"]] = int(er["cnt"])
+        for lr in _rows(
+            connection, lock,
+            "SELECT name, expression, MAX(id) FROM events "
+            "WHERE ts >= ? AND name != 'Unknown' AND expression IS NOT NULL GROUP BY name", (since,),
+        ):
+            latest_expr_by_name[lr["name"]] = lr["expression"]
+
     out = []
     for r in rows:
         name = r["name"]
+        ecounts = expr_counts_by_name.get(name, {})
+        dom_expr = latest_expr_by_name.get(name) or (next(iter(ecounts), None))
         out.append({"name": name, "kind": "visitor" if is_stranger_label(name) else "staff",
                     "first_seen": r["first_seen"], "last_seen": r["last_seen"],
                     "sightings": r["sightings"], "best": round(r["best"] or 0, 3),
                     "event_id": r["event_id"],
-                    "cameras": (r["cameras"] or "").split(","), "image": pictures.get(name)})
+                    "cameras": (r["cameras"] or "").split(","), "image": pictures.get(name),
+                    "expression": dom_expr, "expressions": ecounts})
     return out
 
 
@@ -528,6 +560,7 @@ def day_events(
     direction: str | None = None,
     kind: str | None = None,
     event_type: str | None = None,
+    expression: str | None = None,
     q: str | None = None,
 ) -> dict:
     """All footfall crossing & face sighting events of a single calendar day with snapshots."""
@@ -553,10 +586,10 @@ def day_events(
     customers, workers = exclude_workers(crossing_rows)
     worker_ids = {int(r["id"]) for r in workers}
 
+    ev_cols = _event_select_cols(connection, lock)
     sighting_rows = _rows(
         connection, lock,
-        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
-        "FROM events WHERE ts LIKE ? ORDER BY ts ASC, id ASC",
+        f"SELECT {ev_cols} FROM events WHERE ts LIKE ? ORDER BY ts ASC, id ASC",
         (f"{day_str}%",),
     )
 
@@ -565,13 +598,18 @@ def day_events(
     day_sighting_events: list[dict] = []
     face_best_img: dict[str, str] = {}
     unique_face_names: set[str] = set()
+    expr_summary: dict[str, int] = {}
     snap_cache: dict[str, list] = {}
 
     for sr in sighting_rows:
         sdict = dict(sr)
         sname = sdict.get("name") or "Unknown"
+        sexpr = sdict.get("expression")
+        sexpr_score = round(float(sdict["expression_score"]), 3) if sdict.get("expression_score") is not None else None
         if sname != "Unknown":
             unique_face_names.add(sname)
+        if sexpr:
+            expr_summary[sexpr] = expr_summary.get(sexpr, 0) + 1
         norm_img = _normalize_media_rel(sdict.get("image_path"), data_dir)
         if norm_img and sname != "Unknown" and sname not in face_best_img:
             face_best_img[sname] = norm_img
@@ -593,6 +631,8 @@ def day_events(
                 "display_name": sname,
                 "kind": "staff" if is_staff_sighting else "visitor",
                 "similarity": round(float(sdict.get("similarity") or 0.0), 3),
+                "expression": sexpr,
+                "expression_score": sexpr_score,
                 "snapshot": norm_img or face_best_img.get(sname),
                 "face_image": norm_img or face_best_img.get(sname),
             })
@@ -613,17 +653,24 @@ def day_events(
         matched_face = cdict.get("identity")
         matched_face_img = face_best_img.get(matched_face) if matched_face else None
         matched_sim = None
-        if not matched_face:
-            cms = _ts_ms(cdict.get("ts"))
-            if cms is not None and cid in sightings_by_cam:
-                best_dt = 8_001
-                for sms, sdict in sightings_by_cam[cid]:
-                    dt = abs(sms - cms)
-                    if dt < best_dt:
-                        best_dt = dt
+        matched_expr = None
+        matched_expr_score = None
+        cms = _ts_ms(cdict.get("ts"))
+        if cms is not None and cid in sightings_by_cam:
+            best_dt = 8_001
+            for sms, sdict in sightings_by_cam[cid]:
+                if matched_face and sdict.get("name") != matched_face:
+                    continue
+                dt = abs(sms - cms)
+                if dt < best_dt:
+                    best_dt = dt
+                    if not matched_face:
                         matched_face = sdict.get("name")
                         matched_sim = round(float(sdict.get("similarity") or 0.0), 3)
                         matched_face_img = _normalize_media_rel(sdict.get("image_path"), data_dir) or face_best_img.get(matched_face)
+                    if sdict.get("expression"):
+                        matched_expr = sdict.get("expression")
+                        matched_expr_score = round(float(sdict["expression_score"]), 3) if sdict.get("expression_score") is not None else None
 
         if not snap and matched_face_img:
             snap = matched_face_img
@@ -664,6 +711,8 @@ def day_events(
             "identity": cdict.get("identity"),
             "matched_face": matched_face,
             "matched_similarity": matched_sim,
+            "expression": matched_expr,
+            "expression_score": matched_expr_score,
             "display_name": display_name,
             "kind": "staff" if is_staff else "visitor",
             "snapshot": snap,
@@ -687,6 +736,7 @@ def day_events(
     cam_f = (camera or "").strip()
     dir_f = (direction or "").strip().lower()
     kind_f = (kind or "").strip().lower()
+    expr_f = (expression or "").strip().lower()
     q_f = (q or "").strip().lower()
 
     filtered = []
@@ -697,8 +747,10 @@ def day_events(
             continue
         if kind_f and kind_f != "all" and ev.get("kind") != kind_f:
             continue
+        if expr_f and expr_f != "all" and (ev.get("expression") or "").lower() != expr_f:
+            continue
         if q_f:
-            hay = f"{ev.get('display_name', '')} {ev.get('matched_face', '')} {ev.get('camera_id', '')} #{ev.get('track_id', '')} {ev.get('ts', '')}".lower()
+            hay = f"{ev.get('display_name', '')} {ev.get('matched_face', '')} {ev.get('expression', '')} {ev.get('camera_id', '')} #{ev.get('track_id', '')} {ev.get('ts', '')}".lower()
             if q_f not in hay:
                 continue
         filtered.append(ev)
@@ -719,6 +771,8 @@ def day_events(
             "sightings_total": len(day_sighting_events),
         },
         "cameras": sorted(c for c in all_cameras if c),
+        "available_expressions": sorted(expr_summary.keys(), key=lambda k: (-expr_summary[k], k)),
+        "expressions_summary": expr_summary,
         "breakdown": sorted(cam_breakdown.values(), key=lambda b: b["total"], reverse=True),
         "events": filtered,
         "all_crossings_count": len(all_crossings),
@@ -749,6 +803,7 @@ def face_events(
     direction: str | None = None,
     camera: str | None = None,
     event_kind: str | None = None,
+    expression: str | None = None,
     has_snapshot: bool = False,
     q: str | None = None,
 ) -> dict:
@@ -758,16 +813,15 @@ def face_events(
         return {"error": "face name is required"}
 
     is_visitor = is_stranger_label(target_name)
+    ev_cols = _event_select_cols(connection, lock)
     sighting_rows = _rows(
         connection, lock,
-        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
-        "FROM events WHERE LOWER(name) = LOWER(?) ORDER BY ts DESC, id DESC LIMIT 2000",
+        f"SELECT {ev_cols} FROM events WHERE LOWER(name) = LOWER(?) ORDER BY ts DESC, id DESC LIMIT 2000",
         (target_name,),
     )
     img_rows = _rows(
         connection, lock,
-        "SELECT id, ts, camera_id, name, similarity, image_path, candidate "
-        "FROM events WHERE LOWER(name) = LOWER(?) AND image_path IS NOT NULL "
+        f"SELECT {ev_cols} FROM events WHERE LOWER(name) = LOWER(?) AND image_path IS NOT NULL "
         "ORDER BY similarity DESC, id DESC LIMIT 25",
         (target_name,),
     )
@@ -868,6 +922,8 @@ def face_events(
         ts_val = sdict["ts"]
         cam = str(sdict.get("camera_id") or "")
         sim = round(float(sdict.get("similarity") or 0.0), 3)
+        sexpr = sdict.get("expression")
+        sexpr_score = round(float(sdict["expression_score"]), 3) if sdict.get("expression_score") is not None else None
         img = _normalize_media_rel(sdict.get("image_path"), data_dir)
         cameras_set.add(cam)
         days_set.add(ts_val[:10])
@@ -923,6 +979,8 @@ def face_events(
                         "provisional": bool(closest.get("provisional")),
                         "name": target_name,
                         "similarity": sim,
+                        "expression": sexpr,
+                        "expression_score": sexpr_score,
                         "snapshot": c_snap or img,
                         "link_type": "matched_time",
                     })
@@ -938,6 +996,8 @@ def face_events(
             "provisional": False,
             "name": target_name,
             "similarity": sim,
+            "expression": sexpr,
+            "expression_score": sexpr_score,
             "candidate": sdict.get("candidate"),
             "snapshot": img or linked_snap,
             "link_type": "direct",
@@ -962,10 +1022,17 @@ def face_events(
 
     events_out.sort(key=lambda e: (e["ts"], 1 if e["event_kind"] == "crossing" else 0), reverse=True)
 
+    expr_counts: dict[str, int] = {}
+    for ev in events_out:
+        if ev.get("expression"):
+            expr_counts[ev["expression"]] = expr_counts.get(ev["expression"], 0) + 1
+    dom_expr = max(expr_counts.items(), key=lambda kv: kv[1])[0] if expr_counts else None
+
     day_f = (day or "").strip()
     dir_f = (direction or "").strip().lower()
     cam_f = (camera or "").strip()
     kind_f = (event_kind or "").strip().lower()
+    expr_f = (expression or "").strip().lower()
     q_f = (q or "").strip().lower()
 
     filtered = []
@@ -978,10 +1045,12 @@ def face_events(
             continue
         if dir_f and dir_f != "all" and (ev.get("direction") or "") != dir_f:
             continue
+        if expr_f and expr_f != "all" and (ev.get("expression") or "").lower() != expr_f:
+            continue
         if has_snapshot and not ev.get("snapshot"):
             continue
         if q_f:
-            hay = f"{ev.get('name', '')} {ev.get('camera_id', '')} {ev.get('ts', '')} {ev.get('direction', '')} {ev.get('candidate', '')} #{ev.get('track_id', '')}".lower()
+            hay = f"{ev.get('name', '')} {ev.get('expression', '')} {ev.get('camera_id', '')} {ev.get('ts', '')} {ev.get('direction', '')} {ev.get('candidate', '')} #{ev.get('track_id', '')}".lower()
             if q_f not in hay:
                 continue
         filtered.append(ev)
@@ -999,9 +1068,12 @@ def face_events(
             "in_count": in_count,
             "out_count": out_count,
             "best_similarity": round(best_sim, 3),
+            "dominant_expression": dom_expr,
+            "expressions": expr_counts,
         },
         "available_days": sorted(days_set, reverse=True),
         "available_cameras": sorted(c for c in cameras_set if c),
+        "available_expressions": sorted(expr_counts.keys(), key=lambda k: (-expr_counts[k], k)),
         "events": filtered,
         "total_unfiltered": len(events_out),
     }
@@ -1527,10 +1599,88 @@ def _restart_face_cameras(state: dict, why: str) -> list[str]:
     runner, config = state["runner"], state["config"]
     restarted = []
     for camera in config.cameras():
-        if camera.role == "face" and runner.status(camera.slot).get("running"):
+        if camera.role in ("face", "count") and runner.status(camera.slot).get("running"):
             _restart_if_running(runner, camera, state["activity"], why)
             restarted.append(camera.label or camera.slot)
     return restarted
+
+
+def merge_visitors(state: dict, payload: dict) -> dict:
+    """Merge split Unknown-NNN visitor clusters or run staff-reclaim + deduplication."""
+    from .strangers import StrangerRegistry, is_stranger_label
+    from .merge_strangers import apply_merges, reclaim_named
+
+    runner = state["runner"]
+    data_dir = runner.events_db.parent
+    strangers_path = data_dir / "strangers.db"
+    registry = StrangerRegistry(strangers_path)
+    events_conn, lock = state["events"], state["lock"]
+
+    auto = bool(payload.get("auto", False))
+    sources = [str(s).strip() for s in (payload.get("sources") or []) if str(s).strip()]
+    target = " ".join(str(payload.get("target") or "").split())
+
+    reclaimed: dict[str, str] = {}
+    auto_merged: dict[str, str] = {}
+    updated_events = 0
+
+    try:
+        if auto:
+            known_faces = Path(state["known_faces"])
+            if known_faces.is_dir():
+                try:
+                    from .gallery import Gallery
+                    from .pipeline import FacePipeline, DEFAULT_MATCH_THRESHOLD
+                    from .ai.model_registry import resolve_default_models_dir
+                    models_dir = Path(resolve_default_models_dir())
+                    pipe = FacePipeline(models_dir=models_dir)
+                    gal = Gallery.load_or_build(known_faces, models_dir / "known_faces.npz", pipe, force_rebuild=True)
+                    with lock:
+                        reclaimed = reclaim_named(registry, gal, runner.events_db, DEFAULT_MATCH_THRESHOLD, quiet=True)
+                except Exception:
+                    reclaimed = {}
+            thr = payload.get("threshold")
+            if thr is not None:
+                registry.threshold = max(0.25, min(0.85, float(thr)))
+            with lock:
+                auto_merged = apply_merges(registry, runner.events_db, backup=True, quiet=True)
+        else:
+            if not sources or not target:
+                raise ValueError("Specify both source face label(s) and a target label.")
+            filtered_sources = [s for s in sources if s != target]
+            if not filtered_sources:
+                return {"ok": True, "updated_events": 0, "target": target, "sources": [], "restarted": []}
+            with lock:
+                for src in filtered_sources:
+                    cur = events_conn.execute("UPDATE events SET name = ? WHERE name = ?", (target, src))
+                    updated_events += int(cur.rowcount or 0)
+                    if not is_stranger_label(target):
+                        events_conn.execute("UPDATE crossings SET identity = ? WHERE LOWER(identity) = LOWER(?)", (target, src))
+                events_conn.commit()
+            if is_stranger_label(target):
+                registry.relabel({s: target for s in filtered_sources})
+            else:
+                for s in filtered_sources:
+                    registry.forget(s)
+    finally:
+        registry.close()
+
+    summary_msg = (
+        f"Auto-cleaned visitors ({len(reclaimed)} reclaimed, {len(auto_merged)} merged)"
+        if auto
+        else f"Merged {', '.join(sources)} -> {target} ({updated_events} sightings)"
+    )
+    state["activity"].add(summary_msg, "people")
+    restarted = _restart_face_cameras(state, summary_msg)
+    return {
+        "ok": True,
+        "reclaimed": reclaimed,
+        "merged": auto_merged,
+        "updated_events": updated_events,
+        "target": target or None,
+        "sources": sources,
+        "restarted": restarted,
+    }
 
 
 def enrol_photos(state: dict, payload: dict) -> dict:
@@ -2006,6 +2156,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             direction=one("direction"),
             kind=one("kind"),
             event_type=one("type") or one("event_type"),
+            expression=one("expression"),
             q=one("q"),
         ))
     elif route == "/api/people/face_events":
@@ -2016,6 +2167,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             direction=one("direction"),
             camera=one("camera"),
             event_kind=one("event_kind") or one("type"),
+            expression=one("expression"),
             has_snapshot=(one("has_snapshot") in ("1", "true", "yes")),
             q=one("q"),
         )
@@ -2602,6 +2754,11 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             handler._fail(str(error), 400)
             return True
         handler._json(result)   # "ok": false still carries what was wrong with each photo
+    elif route == "/api/people/merge":
+        try:
+            handler._json(merge_visitors(state, payload))
+        except ValueError as error:
+            handler._fail(str(error), 400)
     elif route == "/api/discover":
         handler._json(state["discovery"].start(config))
     elif route == "/api/cameras/connect":

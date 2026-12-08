@@ -1259,10 +1259,23 @@ def build_handler(state: dict):
                 )
             saved = enrol_from_event(source, name, known_faces)
             self._record(event_id, "named", name)
+            merged_restarted = []
+            if is_stranger_label(row["name"]):
+                try:
+                    m_res = site_api.merge_visitors(state, {"sources": [row["name"]], "target": name})
+                    merged_restarted = m_res.get("restarted") or []
+                except Exception:
+                    pass
+            else:
+                try:
+                    merged_restarted = site_api._restart_face_cameras(state, f"{name} named")
+                except Exception:
+                    pass
             self._json({
                 "named": name,
                 "saved": saved,
-                "note": "takes effect when the capture service reloads its gallery",
+                "restarted": merged_restarted,
+                "note": "live cameras updated" if merged_restarted else "takes effect when the capture service reloads its gallery",
             })
 
         def _review(self, payload: dict, action: str) -> None:

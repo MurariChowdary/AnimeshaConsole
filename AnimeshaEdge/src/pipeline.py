@@ -158,6 +158,17 @@ DEFAULT_MIN_QUALITY = 0.20
 DETECTOR_FILE = "face_detection_yunet_2023mar.onnx"
 RECOGNIZER_FILE = "face_recognition_sface_2021dec.onnx"
 QUALITY_FILE = "ediffiqa_tiny_jun2024.onnx"
+EXPRESSION_FILE = "emotion-ferplus-8.onnx"
+EXPRESSION_LABELS = (
+    "Neutral",
+    "Happy",
+    "Surprised",
+    "Sad",
+    "Angry",
+    "Disgusted",
+    "Fearful",
+    "Contempt",
+)
 
 
 @dataclass
@@ -187,6 +198,8 @@ class Face:
     # when the face is left Unknown, so a review queue can say who it nearly
     # was instead of showing an anonymous crop.
     candidate: str | None = None
+    expression: str | None = None
+    expression_confidence: float = 0.0
 
     @property
     def identified(self) -> bool:
@@ -245,6 +258,23 @@ class FacePipeline:
         self.match_threshold = match_threshold
         self.min_margin = min_margin
         self._input_size: tuple[int, int] | None = None
+        self.expression_session = None
+        self.expression_input: str | None = None
+        expr_path = models_dir / EXPRESSION_FILE
+        if expr_path.is_file():
+            try:
+                import onnxruntime as ort
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = 2
+                opts.inter_op_num_threads = 1
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                self.expression_session = ort.InferenceSession(
+                    str(expr_path), opts, providers=["CPUExecutionProvider"]
+                )
+                self.expression_input = self.expression_session.get_inputs()[0].name
+            except Exception:
+                self.expression_session = None
+                self.expression_input = None
 
     def detect(self, frame: np.ndarray) -> list[Face]:
         """Find every face in a BGR frame."""
@@ -271,7 +301,9 @@ class FacePipeline:
             )
         return faces
 
-    def embed(self, frame: np.ndarray, face: Face) -> np.ndarray:
+    def embed(
+        self, frame: np.ndarray, face: Face, aligned: np.ndarray | None = None
+    ) -> np.ndarray:
         """Turn one face into a 128-number fingerprint.
 
         alignCrop uses the landmarks to rotate and scale the face to a canonical
@@ -287,10 +319,24 @@ class FacePipeline:
         improvement worth having. It costs a second forward pass per face,
         which is a few milliseconds on CPU and invisible next to detection.
         """
-        aligned = self.recognizer.alignCrop(frame, face.row)
+        if aligned is None:
+            aligned = self.recognizer.alignCrop(frame, face.row)
         straight = l2_normalize(self.recognizer.feature(aligned).flatten())
         mirrored = l2_normalize(self.recognizer.feature(cv2.flip(aligned, 1)).flatten())
         return l2_normalize(straight + mirrored)
+
+    def classify_expression(self, aligned_bgr: np.ndarray) -> tuple[str | None, float]:
+        """Classify facial expression from an aligned 112x112 face crop using FER+."""
+        if self.expression_session is None or self.expression_input is None:
+            return None, 0.0
+        gray = cv2.cvtColor(cv2.resize(aligned_bgr, (64, 64)), cv2.COLOR_BGR2GRAY)
+        blob = gray.astype(np.float32)[None, None, :, :]
+        logits = self.expression_session.run(None, {self.expression_input: blob})[0][0]
+        exp_l = np.exp(logits - np.max(logits))
+        probs = exp_l / exp_l.sum()
+        idx = int(np.argmax(probs))
+        label = EXPRESSION_LABELS[idx] if idx < len(EXPRESSION_LABELS) else None
+        return label, round(float(probs[idx]), 4)
 
     def quality(self, frame: np.ndarray, face: Face) -> float:
         """How usable this face crop is for recognition -- see DEFAULT_MIN_QUALITY.
@@ -325,7 +371,10 @@ class FacePipeline:
         variety that makes a cluster robust.
         """
         for face in faces:
-            embedding = self.embed(frame, face)
+            aligned = self.recognizer.alignCrop(frame, face.row)
+            embedding = self.embed(frame, face, aligned=aligned)
+            if self.expression_session is not None:
+                face.expression, face.expression_confidence = self.classify_expression(aligned)
             for_matching = embedding
             if tracker is not None:
                 for_matching, face.track_id, face.track_frames = tracker.observe(

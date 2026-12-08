@@ -73,7 +73,7 @@ CREATE INDEX IF NOT EXISTS idx_strangers_label ON strangers(label);
 # cost scales with the total number stored (one matrix multiply against all
 # of them), which stays cheap even at a few hundred people -- this cap is
 # about diminishing returns and disk size, not performance.
-DEFAULT_MAX_PER_STRANGER = 5
+DEFAULT_MAX_PER_STRANGER = 10
 
 # A match has to clear the matching threshold by this much before it is
 # trusted enough to become a new representative for that cluster. The same
@@ -82,11 +82,11 @@ DEFAULT_MAX_PER_STRANGER = 5
 # cluster further off target with every future sighting.
 DEFAULT_GROW_MARGIN = 0.08
 
-# Minimum seconds between two growth events for the same label. Without this,
-# a single continuous appearance (many frames, all similar) would spend the
-# whole max_per_stranger budget on near-duplicates instead of spreading it
-# across genuinely different visits.
-DEFAULT_GROW_COOLDOWN = 2.0
+# Minimum seconds between two growth events for the same label. Spacing growth
+# across 8 seconds prevents a single 10-second walk-in from consuming every
+# representative slot on near-identical frames, leaving headroom to learn
+# different angles, lighting, and expressions over time.
+DEFAULT_GROW_COOLDOWN = 8.0
 
 # How far below the matching threshold a *recently seen* id may score and still
 # be reused, rather than searching the whole register (see resolve()'s `prefer`

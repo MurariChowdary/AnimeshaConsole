@@ -548,13 +548,16 @@ class FaceStage:
             event = events.record(
                 label, face.similarity, self.camera_id, save,
                 candidate=face.candidate if near_enrolled else None,
+                expression=face.expression,
+                expression_score=face.expression_confidence if face.expression else None,
             )
             if event:
                 # Fire-and-forget, same reasoning as the counting stage's own
                 # call: this never touches the network itself, and costs
                 # nothing if no sync agent happens to be running.
                 notify_new_data()
-                line = f"  [{event.ts:%H:%M:%S}] {event.name}  (similarity {event.similarity:.2f})"
+                expr_tag = f"  [{face.expression} {face.expression_confidence:.2f}]" if face.expression else ""
+                line = f"  [{event.ts:%H:%M:%S}] {event.name}  (similarity {event.similarity:.2f}){expr_tag}"
                 if is_new:
                     line += "  [NEW PERSON]"
                 if near_enrolled and face.candidate:

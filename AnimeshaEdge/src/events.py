@@ -80,6 +80,10 @@ def ensure_events_schema(connection: sqlite3.Connection) -> None:
         )
     if "sequence_no" not in columns:
         _add_column(connection, "events", "sequence_no INTEGER")
+    if "expression" not in columns:
+        _add_column(connection, "events", "expression TEXT")
+    if "expression_score" not in columns:
+        _add_column(connection, "events", "expression_score REAL")
     if "sync_status" not in columns:
         _add_column(connection, "events", "sync_status TEXT")
         _add_column(connection, "events", "sync_detail TEXT")
@@ -97,6 +101,8 @@ class Event:
     similarity: float
     image_path: str | None = None
     event_uuid: str | None = None
+    expression: str | None = None
+    expression_score: float | None = None
 
 
 class EventLog:
@@ -137,6 +143,8 @@ class EventLog:
         camera_id: str = "laptop-webcam",
         save: Callable[[datetime], str | None] | None = None,
         candidate: str | None = None,
+        expression: str | None = None,
+        expression_score: float | None = None,
     ) -> Event | None:
         """Write a sighting. Returns None if the cooldown suppressed it.
 
@@ -165,13 +173,14 @@ class EventLog:
 
         self.connection.execute(
             "INSERT INTO events (ts, camera_id, name, similarity, image_path, candidate, "
-            "                    event_uuid, sequence_no) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "                    event_uuid, sequence_no, expression, expression_score) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (now.isoformat(timespec="seconds"), camera_id, name, round(similarity, 4),
-             image_path, candidate, event_uuid, sequence_no),
+             image_path, candidate, event_uuid, sequence_no, expression,
+             round(float(expression_score), 4) if expression_score is not None else None),
         )
         self.connection.commit()
-        return Event(now, camera_id, name, similarity, image_path, event_uuid)
+        return Event(now, camera_id, name, similarity, image_path, event_uuid, expression, expression_score)
 
     def since(self, minutes: float) -> list[tuple]:
         """Every sighting in the last N minutes, oldest first.
