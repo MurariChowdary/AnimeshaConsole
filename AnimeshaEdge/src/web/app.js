@@ -7200,7 +7200,13 @@ PAGES.reports = async (el) => {
 
 PAGES.activity = async (el) => {
 
-  const [{ activity }, { cameras }, sync] = await Promise.all([api("/api/activity?limit=200"), api("/api/cameras"), api("/api/s2t/status")]);
+  const [{ activity }, { cameras }, sync, recRes] = await Promise.all([
+    api("/api/activity?limit=200"),
+    api("/api/cameras"),
+    api("/api/s2t/status"),
+    api("/api/activity/recordings").catch(() => ({ recordings: [] })),
+  ]);
+  const recordings = recRes?.recordings || [];
 
   el.innerHTML = `<div class="grid two">
 
@@ -7218,7 +7224,51 @@ PAGES.activity = async (el) => {
 
       <select id="logPick"><option value="__s2t_sync__">Stock2Track sync agent</option>${cameras.map((c) => `<option value="${esc(c.slot)}">${esc(c.label)}</option>`).join("")}</select>
 
-      <pre class="log" id="logOut">…</pre></div></div></div>`;
+      <pre class="log" id="logOut">…</pre></div></div></div>
+
+  <div class="card" style="margin-top:14px">
+    <div class="card-head">
+      <h2>Session recordings</h2>
+      <span class="sub">${recordings.length} recording(s) saved in data/session_recordings</span>
+    </div>
+    <div class="card-body stack" style="gap:12px">
+      <div id="activityRecPlayerWrap" style="display:none;flex-direction:column;gap:8px;background:#0f172a;padding:12px;border-radius:10px;border:1px solid #1e293b">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <span id="activityRecTitle" class="mono small" style="color:#e2e8f0;font-weight:600"></span>
+          <a id="activityRecDownload" class="btn sm ghost" download style="text-decoration:none">Download MP4</a>
+        </div>
+        <video id="activityRecPlayer" controls preload="metadata" style="width:100%;max-height:420px;border-radius:8px;background:#020617"></video>
+      </div>
+      <div class="list" id="activityRecList" style="max-height:360px;overflow-y:auto">
+        ${recordings.length ? recordings.map((r, i) => `
+          <div class="list-row" style="display:flex;align-items:center;gap:10px">
+            <span class="badge sm">#${i + 1}</span>
+            <div class="grow mono small">${esc(r.name)}</div>
+            <span class="small muted nowrap">${r.size_mb.toFixed(1)} MB</span>
+            <span class="small muted nowrap">${esc(r.modified_at)}</span>
+            <button class="btn sm primary activity-play-rec" data-url="${esc(r.url)}" data-name="${esc(r.name)}">Play</button>
+          </div>
+        `).join("") : `<div class="list-row muted">No session recordings found.</div>`}
+      </div>
+    </div>
+  </div>`;
+
+  const recPlayerWrap = $("#activityRecPlayerWrap", el);
+  const recPlayer = $("#activityRecPlayer", el);
+  const recTitle = $("#activityRecTitle", el);
+  const recDl = $("#activityRecDownload", el);
+  el.querySelectorAll(".activity-play-rec").forEach((btn) => {
+    btn.onclick = () => {
+      const url = btn.getAttribute("data-url");
+      const name = btn.getAttribute("data-name") || "recording.mp4";
+      if (!url || !recPlayer) return;
+      if (recPlayerWrap) recPlayerWrap.style.display = "flex";
+      if (recTitle) recTitle.textContent = name;
+      if (recDl) { recDl.href = url; recDl.setAttribute("download", name); }
+      recPlayer.src = url;
+      recPlayer.play().catch(() => {});
+    };
+  });
 
   const load = async () => {
 

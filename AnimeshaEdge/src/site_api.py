@@ -1517,6 +1517,73 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
                                                       "message": "Remote access is not available."})
     elif route == "/api/activity":
         handler._json({"activity": state["activity"].recent(int(one("limit", "50") or 50))})
+    elif route == "/api/activity/recordings":
+        import urllib.parse
+        rec_dir = runner.events_db.parent / "session_recordings"
+        recs = []
+        if rec_dir.is_dir():
+            def _nat_key(p):
+                m = re.search(r"(\d+)", p.stem)
+                return (0 if not m else 1, int(m.group(1)) if m else 0, p.name.lower())
+            for p in sorted(rec_dir.glob("*.mp4"), key=_nat_key):
+                try:
+                    st = p.stat()
+                    recs.append({
+                        "name": p.name,
+                        "size_bytes": st.st_size,
+                        "size_mb": round(st.st_size / (1024 * 1024), 2),
+                        "modified_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+                        "url": f"/api/activity/recording?name={urllib.parse.quote(p.name)}",
+                    })
+                except OSError:
+                    continue
+        handler._json({"recordings": recs})
+    elif route == "/api/activity/recording":
+        rec_name = Path(one("name") or "").name
+        rec_dir = (runner.events_db.parent / "session_recordings").resolve()
+        target = (rec_dir / rec_name).resolve() if rec_name else None
+        if not target or target.parent != rec_dir or target.suffix.lower() != ".mp4" or not target.is_file():
+            handler._fail("recording not found", 404)
+        else:
+            file_size = target.stat().st_size
+            range_hdr = handler.headers.get("Range") if hasattr(handler, "headers") else None
+            start, end = 0, file_size - 1
+            status_code = 200
+            if range_hdr and range_hdr.startswith("bytes="):
+                try:
+                    spec = range_hdr[6:].split(",")[0].strip()
+                    p0, p1 = spec.split("-", 1)
+                    if p0:
+                        start = max(0, int(p0))
+                    if p1:
+                        end = min(file_size - 1, int(p1))
+                    if not p0 and p1:
+                        start = max(0, file_size - int(p1))
+                        end = file_size - 1
+                    if start <= end < file_size:
+                        status_code = 206
+                    else:
+                        start, end = 0, file_size - 1
+                except ValueError:
+                    start, end = 0, file_size - 1
+            length = max(0, end - start + 1)
+            handler.send_response(status_code)
+            handler.send_header("Content-Type", "video/mp4")
+            handler.send_header("Accept-Ranges", "bytes")
+            handler.send_header("Content-Length", str(length))
+            if status_code == 206:
+                handler.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            handler.send_header("Cache-Control", "public, max-age=3600")
+            handler.end_headers()
+            with open(target, "rb") as vf:
+                vf.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = vf.read(min(262144, remaining))
+                    if not chunk:
+                        break
+                    handler.wfile.write(chunk)
+                    remaining -= len(chunk)
     elif route == "/api/test/status":
         slot = (one("camera") or config.setting("test.camera") or "").strip()
         src_type = config.setting("test.source_type") or "camera"
