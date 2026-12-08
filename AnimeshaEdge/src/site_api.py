@@ -1521,7 +1521,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         import urllib.parse
         rec_cfg = (config.setting("activity.recordings_dir") or "").strip()
         shot_cfg = (config.setting("activity.screenshots_dir") or "").strip()
-        rec_dir = Path(rec_cfg) if rec_cfg else (runner.events_db.parent / "session_recordings")
+        rec_dir = Path(rec_cfg) if rec_cfg else None
         shot_dir = Path(shot_cfg) if shot_cfg else None
 
         def _nat_key(p):
@@ -1559,14 +1559,30 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         handler._json({
             "recordings": recs,
             "screenshots": shots,
-            "recordings_dir": str(rec_dir),
-            "screenshots_dir": str(shot_dir) if shot_dir else "",
+            "folders": [
+                {
+                    "kind": "recordings",
+                    "label": "Recordings",
+                    "path": rec_cfg,
+                    "configured": bool(rec_cfg),
+                    "exists": bool(rec_dir and rec_dir.is_dir()),
+                    "count": len(recs),
+                },
+                {
+                    "kind": "screenshots",
+                    "label": "Screenshots",
+                    "path": shot_cfg,
+                    "configured": bool(shot_cfg),
+                    "exists": bool(shot_dir and shot_dir.is_dir()),
+                    "count": len(shots),
+                },
+            ],
         })
     elif route == "/api/activity/recording_thumb":
         import hashlib
         kind = (one("kind") or "recordings").strip().lower()
         base_cfg = (config.setting("activity.screenshots_dir" if kind == "screenshots" else "activity.recordings_dir") or "").strip()
-        base_dir = Path(base_cfg) if base_cfg else (runner.events_db.parent / "session_recordings" if kind != "screenshots" else None)
+        base_dir = Path(base_cfg) if base_cfg else None
         rec_name = Path(one("name") or "").name
         allowed_exts = {".jpg", ".jpeg", ".png", ".webp"} if kind == "screenshots" else {".mp4", ".webm", ".mov"}
         if not base_dir or not base_dir.is_dir():
@@ -1578,7 +1594,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             handler._fail("media not found", 404)
             return True
 
-        thumb_cache_dir = runner.events_db.parent / "session_recordings" / ".thumbs"
+        thumb_cache_dir = runner.events_db.parent / "thumb_cache"
         thumb_cache_dir.mkdir(parents=True, exist_ok=True)
         cache_key = hashlib.md5(f"{target}:{target.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
         cache_file = thumb_cache_dir / f"{cache_key}.jpg"
@@ -1622,7 +1638,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
     elif route == "/api/activity/recording":
         kind = (one("kind") or "recordings").strip().lower()
         base_cfg = (config.setting("activity.screenshots_dir" if kind == "screenshots" else "activity.recordings_dir") or "").strip()
-        base_dir = Path(base_cfg) if base_cfg else (runner.events_db.parent / "session_recordings" if kind != "screenshots" else None)
+        base_dir = Path(base_cfg) if base_cfg else None
         rec_name = Path(one("name") or "").name
         allowed_exts = {".jpg", ".jpeg", ".png", ".webp"} if kind == "screenshots" else {".mp4", ".webm", ".mov"}
         if not base_dir or not base_dir.is_dir():

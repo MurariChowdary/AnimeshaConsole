@@ -7204,12 +7204,48 @@ PAGES.activity = async (el) => {
     api("/api/activity?limit=200"),
     api("/api/cameras"),
     api("/api/s2t/status"),
-    api("/api/activity/recordings").catch(() => ({ recordings: [], screenshots: [] })),
+    api("/api/activity/recordings").catch(() => ({ recordings: [], screenshots: [], folders: [] })),
   ]);
   const recordings = recRes?.recordings || [];
   const screenshots = recRes?.screenshots || [];
-  const allMedia = [...recordings, ...screenshots];
-  let mediaFilter = "all";
+  const folders = (recRes?.folders || []).filter((f) => f.configured);
+  const itemsByKind = { recordings, screenshots };
+
+  const renderTile = (item) => `
+    <button type="button" class="activity-thumb-card" data-url="${esc(item.url)}" data-name="${esc(item.name)}" data-type="${esc(item.media_type)}"
+      style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.55);color:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s">
+      <div style="position:relative;width:100%;aspect-ratio:16/10;border-radius:6px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center">
+        <img src="${esc(item.thumb_url)}" alt="${esc(item.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">
+        <span style="position:absolute;bottom:5px;right:5px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(2,6,23,0.82);color:${item.media_type === "video" ? "#38bdf8" : "#4ade80"};border:1px solid rgba(255,255,255,0.12)">
+          ${item.media_type === "video" ? "▶ MP4" : "IMG"}
+        </span>
+      </div>
+      <div class="mono small" style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(item.name)}">${esc(item.stem || item.name)}</div>
+      <div class="small muted" style="font-size:11px">${item.size_mb.toFixed(1)} MB</div>
+    </button>`;
+
+  const folderSectionsHtml = folders.length
+    ? folders.map((f) => {
+        const items = itemsByKind[f.kind] || [];
+        let innerHtml = "";
+        if (!f.exists) {
+          innerHtml = `<div class="small" style="color:#f59e0b;padding:8px 0">Folder not found on disk</div>`;
+        } else if (!items.length) {
+          innerHtml = `<div class="muted small" style="padding:8px 0">No supported files in this folder.</div>`;
+        } else {
+          innerHtml = `<div class="activity-folder-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:12px">${items.map(renderTile).join("")}</div>`;
+        }
+        return `
+          <section style="display:flex;flex-direction:column;gap:8px;padding:10px 0;border-top:1px solid rgba(148,163,184,0.14)">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <strong style="font-size:14px">${esc(f.label)}</strong>
+              <span class="mono small muted" style="word-break:break-all">${esc(f.path)}</span>
+              <span class="badge sm" style="margin-left:auto">${f.count} file(s)</span>
+            </div>
+            ${innerHtml}
+          </section>`;
+      }).join("")
+    : `<div class="muted" style="padding:12px 0">No media folders configured. Add a Recordings and/or Screenshots folder in <a href="#/settings">Settings → Site → Media &amp; Asset Folders</a>.</div>`;
 
   el.innerHTML = `<div class="grid two">
 
@@ -7232,15 +7268,10 @@ PAGES.activity = async (el) => {
   <div class="card" style="margin-top:14px">
     <div class="card-head" style="flex-wrap:wrap;gap:8px">
       <div>
-        <h2>Recordings &amp; Screenshots</h2>
-        <span class="sub">${recordings.length} recording(s)${screenshots.length ? ` · ${screenshots.length} screenshot(s)` : ""} · folders ignored</span>
+        <h2>Media folders</h2>
+        <span class="sub">Showing ${folders.length} configured folder(s)</span>
       </div>
       <div class="row" style="gap:6px;margin-left:auto;align-items:center">
-        ${screenshots.length ? `
-          <button class="btn sm on activity-media-filter" data-filter="all">All (${allMedia.length})</button>
-          <button class="btn sm activity-media-filter" data-filter="video">Recordings (${recordings.length})</button>
-          <button class="btn sm activity-media-filter" data-filter="image">Screenshots (${screenshots.length})</button>
-        ` : ""}
         <a href="#/settings" class="btn sm ghost" style="text-decoration:none">Configure folders →</a>
       </div>
     </div>
@@ -7256,7 +7287,9 @@ PAGES.activity = async (el) => {
         <video id="activityRecPlayer" controls preload="metadata" style="width:100%;max-height:440px;border-radius:8px;background:#020617;display:none"></video>
         <img id="activityRecImgPreview" alt="Screenshot preview" style="width:100%;max-height:520px;object-fit:contain;border-radius:8px;background:#020617;display:none">
       </div>
-      <div id="activityMediaGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(178px,1fr));gap:12px;max-height:540px;overflow-y:auto;padding:2px"></div>
+      <div id="activityMediaSections" style="display:flex;flex-direction:column;gap:8px;max-height:620px;overflow-y:auto;padding:2px">
+        ${folderSectionsHtml}
+      </div>
     </div>
   </div>`;
 
@@ -7266,49 +7299,26 @@ PAGES.activity = async (el) => {
   const recTitle = $("#activityRecTitle", el);
   const recDl = $("#activityRecDownload", el);
   const recClose = $("#activityRecClose", el);
-  const mediaGrid = $("#activityMediaGrid", el);
 
-  const renderMediaGrid = () => {
-    if (!mediaGrid) return;
-    const list = mediaFilter === "all" ? allMedia : allMedia.filter((m) => m.media_type === mediaFilter);
-    if (!list.length) {
-      mediaGrid.innerHTML = `<div class="muted small" style="grid-column:1/-1;padding:12px">No media files found in the configured folder(s). Set folder paths in <a href="#/settings">Settings</a>.</div>`;
-      return;
-    }
-    mediaGrid.innerHTML = list.map((item) => `
-      <button type="button" class="activity-thumb-card" data-url="${esc(item.url)}" data-name="${esc(item.name)}" data-type="${esc(item.media_type)}"
-        style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;border:1px solid rgba(148,163,184,0.22);background:rgba(15,23,42,0.55);color:inherit;text-align:left;cursor:pointer;transition:border-color .15s,transform .15s">
-        <div style="position:relative;width:100%;aspect-ratio:16/10;border-radius:6px;overflow:hidden;background:#020617;display:flex;align-items:center;justify-content:center">
-          <img src="${esc(item.thumb_url)}" alt="${esc(item.name)}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block">
-          <span style="position:absolute;bottom:5px;right:5px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:4px;background:rgba(2,6,23,0.82);color:${item.media_type === "video" ? "#38bdf8" : "#4ade80"};border:1px solid rgba(255,255,255,0.12)">
-            ${item.media_type === "video" ? "▶ MP4" : "IMG"}
-          </span>
-        </div>
-        <div class="mono small" style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${esc(item.name)}">${esc(item.stem || item.name)}</div>
-        <div class="small muted" style="font-size:11px">${item.size_mb.toFixed(1)} MB</div>
-      </button>
-    `).join("");
-
-    mediaGrid.querySelectorAll(".activity-thumb-card").forEach((card) => {
-      card.onclick = () => {
-        const url = card.getAttribute("data-url");
-        const name = card.getAttribute("data-name") || "media";
-        const mtype = card.getAttribute("data-type") || "video";
-        if (!url) return;
-        if (recPlayerWrap) recPlayerWrap.style.display = "flex";
-        if (recTitle) recTitle.textContent = name;
-        if (recDl) { recDl.href = url; recDl.setAttribute("download", name); }
-        if (mtype === "image") {
-          if (recPlayer) { recPlayer.pause(); recPlayer.style.display = "none"; recPlayer.removeAttribute("src"); }
-          if (recImgPreview) { recImgPreview.src = url; recImgPreview.style.display = "block"; }
-        } else {
-          if (recImgPreview) { recImgPreview.style.display = "none"; recImgPreview.removeAttribute("src"); }
-          if (recPlayer) { recPlayer.style.display = "block"; recPlayer.src = url; recPlayer.play().catch(() => {}); }
-        }
-        recPlayerWrap?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      };
-    });
-  };
+  el.querySelectorAll(".activity-thumb-card").forEach((card) => {
+    card.onclick = () => {
+      const url = card.getAttribute("data-url");
+      const name = card.getAttribute("data-name") || "media";
+      const mtype = card.getAttribute("data-type") || "video";
+      if (!url) return;
+      if (recPlayerWrap) recPlayerWrap.style.display = "flex";
+      if (recTitle) recTitle.textContent = name;
+      if (recDl) { recDl.href = url; recDl.setAttribute("download", name); }
+      if (mtype === "image") {
+        if (recPlayer) { recPlayer.pause(); recPlayer.style.display = "none"; recPlayer.removeAttribute("src"); }
+        if (recImgPreview) { recImgPreview.src = url; recImgPreview.style.display = "block"; }
+      } else {
+        if (recImgPreview) { recImgPreview.style.display = "none"; recImgPreview.removeAttribute("src"); }
+        if (recPlayer) { recPlayer.style.display = "block"; recPlayer.src = url; recPlayer.play().catch(() => {}); }
+      }
+      recPlayerWrap?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+  });
 
   if (recClose) {
     recClose.onclick = () => {
@@ -7317,14 +7327,6 @@ PAGES.activity = async (el) => {
       if (recPlayerWrap) recPlayerWrap.style.display = "none";
     };
   }
-  el.querySelectorAll(".activity-media-filter").forEach((btn) => {
-    btn.onclick = () => {
-      mediaFilter = btn.getAttribute("data-filter") || "all";
-      el.querySelectorAll(".activity-media-filter").forEach((b) => b.classList.toggle("on", b === btn));
-      renderMediaGrid();
-    };
-  });
-  renderMediaGrid();
 
   const load = async () => {
 
@@ -9113,10 +9115,10 @@ PAGES.settings = async (el) => {
 
       <div class="card"><div class="card-head"><h2>Media &amp; Asset Folders</h2><span class="sub">Displayed as thumbnails in Activity</span></div><div class="card-body stack">
         <div class="grid-form">
-          <label class="field" style="grid-column:1/-1"><span>Recordings folder path</span><input type="text" id="sRecDir" class="mono" value="${esc(s["activity.recordings_dir"] || "")}" placeholder="Leave empty for default data/session_recordings"></label>
-          <label class="field" style="grid-column:1/-1"><span>Screenshots folder path</span><input type="text" id="sShotDir" class="mono" value="${esc(s["activity.screenshots_dir"] || "")}" placeholder="e.g. C:\\path\\to\\screenshots"></label>
+          <label class="field" style="grid-column:1/-1"><span>Recordings folder path</span><input type="text" id="sRecDir" class="mono" value="${esc(s["activity.recordings_dir"] || "")}" placeholder="e.g. C:\\Animesha\\data\\session_recordings — leave empty to hide"></label>
+          <label class="field" style="grid-column:1/-1"><span>Screenshots folder path</span><input type="text" id="sShotDir" class="mono" value="${esc(s["activity.screenshots_dir"] || "")}" placeholder="e.g. C:\\path\\to\\screenshots — leave empty to hide"></label>
         </div>
-        <div class="small muted">Subfolders inside these paths are ignored — only top-level video (.mp4/.webm/.mov) and image (.jpg/.png/.webp) files are shown.</div>
+        <div class="small muted">Only these folders are shown in Activity. Empty = hidden. Subfolders are ignored — only top-level video (.mp4/.webm/.mov) and image (.jpg/.png/.webp) files are listed.</div>
       </div></div>
 
       <div class="card"><div class="card-head"><h2>Unique visitors</h2></div><div class="card-body stack">
