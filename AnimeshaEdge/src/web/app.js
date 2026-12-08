@@ -2403,33 +2403,50 @@ function lineEditor(container, imageSrc, initial, onChange, options = {}) {
       let nx = -(y2 - y1), ny = (x2 - x1);
       const len = Math.hypot(nx, ny) || 1; nx /= len; ny /= len;
       if (ln.flip) { nx = -nx; ny = -ny; }
-      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, arrow = Math.min(w, h) * 0.14;
-      const axIn = mx + nx * arrow, ayIn = my + ny * arrow;
-      const axOut = mx - nx * arrow, ayOut = my - ny * arrow;
 
       s += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#fbbf24" stroke-width="${stroke}" stroke-linecap="round"/>`;
-      s += `<circle cx="${x1}" cy="${y1}" r="${stroke * 2.2}" fill="#fbbf24"/><circle cx="${x2}" cy="${y2}" r="${stroke * 2.2}" fill="#fbbf24"/>`;
+      s += `<circle cx="${x1}" cy="${y1}" r="${stroke * 2.0}" fill="#fbbf24"/><circle cx="${x2}" cy="${y2}" r="${stroke * 2.0}" fill="#fbbf24"/>`;
 
       if (showDir || ln.showDirection) {
-        s += `<defs>
-          <marker id="ahIn" markerWidth="5" markerHeight="5" refX="3" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 z" fill="#4ade80"/></marker>
-          <marker id="ahOut" markerWidth="5" markerHeight="5" refX="3" refY="2.5" orient="auto"><path d="M0,0 L5,2.5 L0,5 z" fill="#38bdf8"/></marker>
-        </defs>`;
-        // IN arrow pointing from -1 side into +1 side (shifted slightly up along line tangent)
-        const tx = (x2 - x1) / (Math.hypot(x2 - x1, y2 - y1) || 1);
-        const ty = (y2 - y1) / (Math.hypot(x2 - x1, y2 - y1) || 1);
-        const off = stroke * 5.5;
-        const mInX = mx - tx * off, mInY = my - ty * off;
-        const mOutX = mx + tx * off, mOutY = my + ty * off;
-        s += `<line x1="${mInX - nx * arrow * 0.35}" y1="${mInY - ny * arrow * 0.35}" x2="${mInX + nx * arrow}" y2="${mInY + ny * arrow}" stroke="#4ade80" stroke-width="${stroke * 1.1}" marker-end="url(#ahIn)"/>`;
-        s += `<line x1="${mOutX + nx * arrow * 0.35}" y1="${mOutY + ny * arrow * 0.35}" x2="${mOutX - nx * arrow}" y2="${mOutY - ny * arrow}" stroke="#38bdf8" stroke-width="${stroke * 1.1}" marker-end="url(#ahOut)"/>`;
-        const pill = (cx, cy, text, fg, borderCol) => {
-          const pw = stroke * 15, ph = stroke * 7.5;
-          return `<rect x="${cx - pw / 2}" y="${cy - ph / 2}" width="${pw}" height="${ph}" rx="${stroke * 1.6}" fill="rgba(15,23,42,0.88)" stroke="${borderCol}" stroke-width="${stroke * 0.6}"/>` +
-            `<text x="${cx}" y="${cy + stroke * 0.4}" fill="${fg}" font-size="${stroke * 5.2}" font-weight="800" text-anchor="middle" dominant-baseline="middle" font-family="Segoe UI, sans-serif">${text}</text>`;
+        let ax, ay;
+        if (Math.abs(y2 - y1) >= Math.abs(x2 - x1) * 0.35) {
+          const [topX, topY, botX, botY] = y1 <= y2 ? [x1, y1, x2, y2] : [x2, y2, x1, y1];
+          const tPos = 0.16;
+          ax = topX + (botX - topX) * tPos;
+          ay = Math.max(h * 0.16, topY + (botY - topY) * tPos);
+        } else {
+          ax = (x1 + x2) / 2;
+          ay = (y1 + y2) / 2;
+        }
+        const mDim = Math.min(w, h);
+        const gap = Math.max(8, mDim * 0.015);
+        const shaftLen = Math.max(38, mDim * 0.068);
+        const headLen = Math.max(20, mDim * 0.036);
+        const halfShaft = Math.max(12, mDim * 0.021);
+        const halfHead = Math.max(22, mDim * 0.038);
+        const fontSize = Math.max(12, mDim * 0.026);
+
+        const bannerArrow = (dxU, dyU, text, fillCol) => {
+          const pxU = -dyU, pyU = dxU;
+          const pts = [
+            [ax + dxU * gap + pxU * halfShaft, ay + dyU * gap + pyU * halfShaft],
+            [ax + dxU * (gap + shaftLen) + pxU * halfShaft, ay + dyU * (gap + shaftLen) + pyU * halfShaft],
+            [ax + dxU * (gap + shaftLen) + pxU * halfHead, ay + dyU * (gap + shaftLen) + pyU * halfHead],
+            [ax + dxU * (gap + shaftLen + headLen), ay + dyU * (gap + shaftLen + headLen)],
+            [ax + dxU * (gap + shaftLen) - pxU * halfHead, ay + dyU * (gap + shaftLen) - pyU * halfHead],
+            [ax + dxU * (gap + shaftLen) - pxU * halfShaft, ay + dyU * (gap + shaftLen) - pyU * halfShaft],
+            [ax + dxU * gap - pxU * halfShaft, ay + dyU * gap - pyU * halfShaft],
+          ];
+          const ptsStr = pts.map(([px, py]) => `${px.toFixed(1)},${py.toFixed(1)}`).join(" ");
+          const shStr = pts.map(([px, py]) => `${(px + 2.5).toFixed(1)},${(py + 3.5).toFixed(1)}`).join(" ");
+          const cxT = ax + dxU * (gap + shaftLen * 0.56);
+          const cyT = ay + dyU * (gap + shaftLen * 0.56);
+          return `<polygon points="${shStr}" fill="rgba(15,23,42,0.65)" stroke-linejoin="round"/>` +
+            `<polygon points="${ptsStr}" fill="${fillCol}" stroke="#ffffff" stroke-width="${Math.max(1.5, stroke * 0.55)}" stroke-linejoin="round"/>` +
+            `<text x="${cxT.toFixed(1)}" y="${cyT.toFixed(1)}" fill="#ffffff" font-size="${fontSize.toFixed(1)}" font-weight="800" text-anchor="middle" dominant-baseline="central" font-family="Segoe UI, sans-serif">${text}</text>`;
         };
-        s += pill(axIn + nx * stroke * 10 - tx * off, ayIn + ny * stroke * 10 - ty * off, "IN", "#4ade80", "#22c55e");
-        s += pill(axOut - nx * stroke * 10 + tx * off, ayOut - ny * stroke * 10 + ty * off, "OUT", "#38bdf8", "#0ea5e9");
+        s += bannerArrow(nx, ny, "IN", "#16a34a");
+        s += bannerArrow(-nx, -ny, "OUT", "#2563eb");
       }
     };
 

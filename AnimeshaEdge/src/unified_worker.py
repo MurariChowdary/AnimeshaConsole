@@ -135,37 +135,57 @@ class TelemetryStreamer(FrameStreamer):
 
 
 def _draw_counting_line_with_arrows(img, ln, fw: int, fh: int, in_side: int = 1, thickness: int = 2) -> None:
-    """Draw the counting line plus perpendicular IN / OUT directional arrows & pill labels."""
+    """Draw the counting line plus bold filled green IN / blue OUT banner arrows near the upper span."""
     p1 = (int(ln.x1 * fw), int(ln.y1 * fh))
     p2 = (int(ln.x2 * fw), int(ln.y2 * fh))
-    cv2.line(img, p1, p2, (0, 165, 255), thickness, cv2.LINE_AA)
+    cv2.line(img, p1, p2, (0, 191, 255), max(2, thickness), cv2.LINE_AA)
 
     nx = float(ln.nx) * float(in_side)
     ny = float(ln.ny) * float(in_side)
-    dx = p2[0] - p1[0]
-    dy = p2[1] - p1[1]
-    line_len = max(1.0, (dx * dx + dy * dy) ** 0.5)
-    tx, ty = dx / line_len, dy / line_len
 
-    mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
-    arrow_px = max(42, int(min(fw, fh) * 0.08))
-    off = max(18, int(min(fw, fh) * 0.03))
+    # Anchor near upper end of vertical/slanted lines (regardless of flip) or midpoint of horizontal lines
+    if abs(p2[1] - p1[1]) >= abs(p2[0] - p1[0]) * 0.35:
+        top_pt, bot_pt = (p1, p2) if p1[1] <= p2[1] else (p2, p1)
+        t_pos = 0.16
+        ax = top_pt[0] + (bot_pt[0] - top_pt[0]) * t_pos
+        ay = max(fh * 0.16, top_pt[1] + (bot_pt[1] - top_pt[1]) * t_pos)
+    else:
+        ax = (p1[0] + p2[0]) * 0.5
+        ay = (p1[1] + p2[1]) * 0.5
 
-    def _draw_dir_badge(origin_x: float, origin_y: float, d_x: float, d_y: float, text: str, bgr_color: tuple[int, int, int]) -> None:
-        s_pt = (int(round(origin_x - d_x * arrow_px * 0.25)), int(round(origin_y - d_y * arrow_px * 0.25)))
-        e_pt = (int(round(origin_x + d_x * arrow_px)), int(round(origin_y + d_y * arrow_px)))
-        cv2.arrowedLine(img, s_pt, e_pt, bgr_color, max(2, thickness), cv2.LINE_AA, tipLength=0.35)
-        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.58, 2)
-        lx = int(round(e_pt[0] + d_x * (tw * 0.5 + 10) - tw * 0.5))
-        ly = int(round(e_pt[1] + d_y * (th + 10) + th * 0.5))
-        lx = max(10, min(fw - tw - 14, lx))
-        ly = max(th + 12, min(fh - 10, ly))
-        cv2.rectangle(img, (lx - 6, ly - th - 6), (lx + tw + 6, ly + 6), (15, 23, 42), -1)
-        cv2.rectangle(img, (lx - 6, ly - th - 6), (lx + tw + 6, ly + 6), bgr_color, 1)
-        cv2.putText(img, text, (lx, ly), cv2.FONT_HERSHEY_SIMPLEX, 0.58, bgr_color, 2, cv2.LINE_AA)
+    m_dim = min(fw, fh)
+    gap = max(10.0, m_dim * 0.015)
+    shaft_len = max(46.0, m_dim * 0.068)
+    head_len = max(24.0, m_dim * 0.036)
+    half_shaft = max(14.0, m_dim * 0.021)
+    half_head = max(26.0, m_dim * 0.038)
 
-    _draw_dir_badge(mx - tx * off, my - ty * off, nx, ny, "IN", (128, 222, 74))
-    _draw_dir_badge(mx + tx * off, my + ty * off, -nx, -ny, "OUT", (248, 189, 56))
+    def _draw_filled_arrow(dx_u: float, dy_u: float, text: str, bgr_fill: tuple[int, int, int]) -> None:
+        px_u, py_u = -dy_u, dx_u
+        pts = np.array([
+            [ax + dx_u * gap + px_u * half_shaft, ay + dy_u * gap + py_u * half_shaft],
+            [ax + dx_u * (gap + shaft_len) + px_u * half_shaft, ay + dy_u * (gap + shaft_len) + py_u * half_shaft],
+            [ax + dx_u * (gap + shaft_len) + px_u * half_head, ay + dy_u * (gap + shaft_len) + py_u * half_head],
+            [ax + dx_u * (gap + shaft_len + head_len), ay + dy_u * (gap + shaft_len + head_len)],
+            [ax + dx_u * (gap + shaft_len) - px_u * half_head, ay + dy_u * (gap + shaft_len) - py_u * half_head],
+            [ax + dx_u * (gap + shaft_len) - px_u * half_shaft, ay + dy_u * (gap + shaft_len) - py_u * half_shaft],
+            [ax + dx_u * gap - px_u * half_shaft, ay + dy_u * gap - py_u * half_shaft],
+        ], dtype=np.int32)
+        shadow = pts + np.array([3, 4], dtype=np.int32)
+        cv2.fillPoly(img, [shadow], (15, 23, 42), cv2.LINE_AA)
+        cv2.fillPoly(img, [pts], bgr_fill, cv2.LINE_AA)
+        cv2.polylines(img, [pts], True, (255, 255, 255), 2, cv2.LINE_AA)
+
+        cx_txt = ax + dx_u * (gap + shaft_len * 0.56)
+        cy_txt = ay + dy_u * (gap + shaft_len * 0.56)
+        font_scale = max(0.55, min(0.95, m_dim / 1100.0))
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 2)
+        tx_org = int(round(cx_txt - tw * 0.5))
+        ty_org = int(round(cy_txt + th * 0.5))
+        cv2.putText(img, text, (tx_org, ty_org), cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255), 2, cv2.LINE_AA)
+
+    _draw_filled_arrow(nx, ny, "IN", (74, 175, 34))
+    _draw_filled_arrow(-nx, -ny, "OUT", (235, 110, 37))
 
 
 def _resolve_virtual_line(camera_line: Optional[dict], preset_name: str, counting_cfg: dict) -> VirtualLine:
