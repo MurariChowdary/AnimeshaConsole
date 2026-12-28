@@ -4,10 +4,21 @@ Count sacks from live cameras or uploaded video. Each camera can have one active
 
 ## Install the Windows app
 
-1. Sign in with access to this private repository. Open [Windows releases](https://github.com/MurariChowdary/AnimeshaConsole/releases) and download **Sangam-v1.2.14.zip** from Assets. GitHub's automatic source ZIP omits the runtime and models.
+1. Sign in with access to this private repository. Open [Windows releases](https://github.com/MurariChowdary/AnimeshaConsole/releases). Download **MAKE_ZIP.bat** and **all 17 parts** of Sangam-v1.2.14.zip (.001 through .017) into one empty folder. Double-click **MAKE_ZIP.bat** and wait for **Verified**. GitHub's automatic source ZIP omits the runtime and models.
 2. On Windows 10 or 11 x64, right-click the ZIP and choose **Extract All**. Use a writable local folder such as `C:\Sangam\1.2.14`. Keep the entire **dist** folder together. The ZIP includes Python, PostgreSQL and the models. Windows can extract it without WinRAR.
 3. Open **dist → START_APPLICATION.bat** using the Windows account that will run the app. Wait for **Ready**. The first start can take several minutes.
 4. Open [Overview](http://127.0.0.1:8817/#/overview) or the [delivery dashboard](http://127.0.0.1:8817/operations) on that PC. A fresh installation starts with its own data. Camera credentials are configured locally.
+
+### Download all parts at once
+
+If you have the GitHub CLI, sign in with `gh auth login` and run these PowerShell commands in a new folder instead of downloading each part manually.
+
+```powershell
+gh release download v1.2.14 --repo MurariChowdary/AnimeshaConsole --pattern 'Sangam-v1.2.14.zip.0*' --pattern 'MAKE_ZIP.bat'
+.\MAKE_ZIP.bat
+```
+
+The verified ZIP has SHA-256 `12ed01039308e8fed1463ea3e9718ebc77e1e686a54284dcc96b1a3ece3b455f`. If verification fails, move the incomplete ZIP aside, download missing or damaged parts and run the script again.
 
 ## Configure and operate a conveyor
 
