@@ -1,0 +1,68 @@
+ANIMESHA   /   1.2   /   OPERATIONS
+
+Open http://127.0.0.1:8817/#/overview on the host. Wait for Counting.
+Choose Start delivery before loading and Stop delivery after the final
+bag clears the line. Leave it open across a restart to resume the same
+delivery. Daily totals include bags outside deliveries. Net = IN minus OUT.
+Use the date picker for earlier totals. Closing the window leaves counting on.
+APPLY_IMOU now sets the matching belt camera to continuous operation.
+If startup fails, keep the original data. Collect startup.log, background.log
+and postgres.log from %LOCALAPPDATA%\AnimeshaEdge\Sangam\logs for support.
+
+For an update with a configured camera, skip APPLY_IMOU.bat. It changes
+the detection settings, counting line and schedule. Use it only for an
+intentional preset change or initial setup after Ready, between deliveries.
+Up on screen is IN. Down is OUT. The line is stored separately from the
+AI preset. See IMOU-README.txt for original settings and rollback.
+The industrial sack model starts on CPU. A supported Intel GPU is used
+only after a full precision speed and output check. Warm-up can take minutes.
+Set SANGAM_CPU_ONLY=1 before starting to opt out of GPU inference.
+
+Stop the previous version and keep it. Extract to a new, permanent local
+folder. Run START_APPLICATION.bat under the same Windows account and wait
+for Ready. Confirm camera, line, history, and live video before switching.
+Do not copy the office database. Do not point both versions at the camera.
+
+Unattended counting
+  Finish any manually named delivery first. Named deliveries keep their
+  original reference. For the live unified belt worker, unnamed deliveries
+  use the camera and local date. The first frame after midnight opens the
+  next day. Reports use saved event dates, including after a restart.
+  Cameras > camera > Hours > Continuous > Save hours. Enable the camera.
+  Press Start once if previously stopped by hand. Leave Windows awake on AC.
+  For the IMOU, keep the fixed belt in view. To try the new model settings
+  export the current AI profile first, then load Closely Spaced Sacks.
+  Check ROI and line after loading. Count a known batch before using totals.
+  A hidden bag cannot be inferred reliably. Flags are review suggestions only.
+  Operations shows the last eight flags from up to 100 saved per camera.
+
+Startup and recovery
+  STOP_APPLICATION.bat, then SETUP_STARTUP.bat. Use the same Windows user.
+  L starts at user login. B requires that same user's elevated setup and
+  Windows password, and runs at boot before login. Choose Y to start now.
+  Task Scheduler retries a failed task after a minute. Manual STOP is final
+  until the next trigger. Rerun setup whenever the release folder changes.
+  Open http://127.0.0.1:8817/ or double-click START_APPLICATION.bat while
+  running. Check logs/startup.log in %LOCALAPPDATA%\AnimeshaEdge\Sangam.
+  Power loss, sleep or camera outages leave gaps. No automatic backfill.
+
+Operations and private LAN
+  Local operators use Overview. Set the local console password.
+  To share, reserve the laptop's LAN IPv4 address. Run SETUP_LAN.bat in the
+  same Windows account. Add one account at a time and restart Animesha.
+  Viewer sees counts, preview, flags and reports. Manager also exports CSV
+  and starts/finishes deliveries. Admin settings stay on this PC.
+  On a trusted private network, have the site administrator allow inbound
+  TCP 8818 only for this executable on the Private profile from approved
+  local addresses. No router port forwarding. Never expose PostgreSQL.
+  Bookmark https://<computer-name>:8818/ printed by setup. If local name
+  resolution fails, use https://<reserved-private-IP>:8818/. The locally
+  generated certificate is self-signed. Verify the SHA-256 fingerprint with
+  setup via a trusted channel before accepting the certificate. If the
+  device requires trust provisioning ask IT to configure it. Do not share
+  monitor.pem or lan.json. Renew before one year or after an address change.
+  Sign-in expires in eight hours. Restart after account changes or disable.
+  Preview refreshes about every 2.5 seconds. Worker running is process status,
+  not proof of live video. Verify the camera timestamp is advancing.
+  Day, week (Monday onward), and calendar month reports run through the
+  selected date. Pick the last day to see a complete past week or month.

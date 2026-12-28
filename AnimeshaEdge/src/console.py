@@ -40,6 +40,7 @@ import webbrowser
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from . import evidence as media_store
 import urllib.error
 import urllib.request
 from urllib.parse import parse_qs, unquote, urlparse
@@ -60,6 +61,8 @@ from .platform_compat import (
     port_in_use_hint,
 )
 from .belt_sessions import BeltSessionAgent
+from . import operations
+import os
 from .relay import RelayAgent
 from .runner import Runner
 from . import site_api
@@ -666,7 +669,7 @@ def enrol_from_event(image_path: str, name: str, known_faces: Path) -> str:
     source, _ = resolved
     folder = person_dir(known_faces, name)
     destination = folder / f"{next_index(folder):03d}.jpg"
-    shutil.copyfile(source, destination)
+    destination.write_bytes(media_store.read(source))
     # `known_faces` may be a relative path from the command line, so resolve
     # before relativising -- otherwise the copy succeeds and only the reply
     # blows up, which reads to the customer as a failure that already happened.
@@ -861,10 +864,14 @@ def build_handler(state: dict):
             one = lambda key, default="": (query.get(key) or [default])[0]
 
             try:
-                if not self._gate(route):
+                if route != "/operations" and not self._gate(route):
                     return
                 if route == "/":
                     self._send((WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
+                elif route == "/operations":
+                    self._send(operations.PAGE.read_bytes(), "text/html; charset=utf-8")
+                elif route in ("/operations/summary","/operations/export","/operations/photo"):
+                    self._send(*operations.content(state,route[11:],one,"admin"))
                 elif route.startswith("/static/"):
                     self._serve_static(route)
                 elif route == "/classic":
@@ -947,7 +954,7 @@ def build_handler(state: dict):
                 self._fail("no such image", 404)
                 return
             path, content_type = resolved
-            self._send(path.read_bytes(), content_type)
+            self._send(media_store.read(path), content_type)
 
         def _service_frame(self, slot: str, raw: bool = False) -> bytes | None:
             """The running capture service's current frame, or None."""
@@ -1113,7 +1120,45 @@ def build_handler(state: dict):
                 return
             payload = self._body()
             try:
-                if site_api.handle_post(self, route, payload, state):
+                if route in ("/operations/begin","/operations/finish","/operations/rename","/operations/stop-video"):
+                    import ipaddress as _ipaddr
+                    authority = self.headers.get("Host","")
+                    host_part = authority.split(":")[0].strip("[]").lower()
+                    origin = self.headers.get("Origin","")
+                    host_ok = host_part in ("127.0.0.1", "localhost")
+                    if not host_ok and host_part:
+                        try:
+                            ip_obj = _ipaddr.ip_address(host_part)
+                            host_ok = ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local
+                        except ValueError:
+                            host_ok = "." not in host_part or host_part.endswith(".local")
+                    if (self.headers.get("X-Operations") != "1" or
+                        not host_ok or
+                        origin not in (f"http://{authority}", f"https://{authority}")):
+                        self._fail("Local/LAN dashboard required",403)
+                        return
+                    try:
+                        op_act = route.rsplit("/",1)[1]
+                        if op_act == "stop-video":
+                            self._json(operations.stop_video(payload.get("job_id")))
+                        elif op_act == "rename":
+                            self._json(operations.rename_delivery(state, payload.get("slot",""),
+                                payload.get("id"),payload.get("ref"),payload.get("name")))
+                        elif op_act == "begin":
+                            self._json(operations.delivery_action(
+                                state,
+                                payload.get("slot",""),
+                                "begin",
+                                name=operations.delivery_name(payload.get("slot",""), payload.get("name") or payload.get("ref","")),
+                                expected_bags=payload.get("expected_bags", payload.get("expected")),
+                            ))
+                        else:
+                            self._json(operations.delivery_action(
+                                state, payload.get("slot",""), "finish", payload.get("ref","")
+                            ))
+                    except ValueError as exc:
+                        self._fail(str(exc),409)
+                elif site_api.handle_post(self, route, payload, state):
                     pass
                 elif route == "/api/cameras":
                     editing = payload.get("editing") or None
@@ -1354,6 +1399,8 @@ def main() -> int:
         "discovery": site_api.Discovery(),
         "activity": site_api.Activity(),
         "relay_token": secrets.token_urlsafe(32),
+        "bind_host": args.host,
+        "bind_port": args.port,
     }
 
     try:
@@ -1396,6 +1443,8 @@ def main() -> int:
     for action in runner.apply_schedules(config.cameras()):
         state["activity"].add(action, "schedule")
     stop_scheduler = threading.Event()
+    if os.environ.get("SANGAM_HOME"):
+        operations.launch(state,stop_scheduler)
     threading.Thread(target=site_api.scheduler_loop, args=(state, stop_scheduler),
                      daemon=True).start()
     # Remote access through the hosted console: idle until switched on in

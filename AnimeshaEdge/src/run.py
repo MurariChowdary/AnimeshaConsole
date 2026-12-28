@@ -560,7 +560,8 @@ def main(argv: list[str] | None = None, preset: str = "run") -> int:
                 snapshots = Path("data/snapshots")
                 snapshots.mkdir(parents=True, exist_ok=True)
                 path = snapshots / f"{datetime.now():%Y%m%d-%H%M%S}.jpg"
-                cv2.imwrite(str(path), frame)
+                from . import evidence
+                evidence.imwrite(str(path), frame)
                 print(f"  snapshot -> {path}")
             if key == ord("r") and faces is not None:
                 faces.reload_gallery()

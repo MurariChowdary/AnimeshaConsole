@@ -79,7 +79,7 @@ async function api(path, body) {
 
   // it, so the relay refuses any POST without it (cross-site request forgery).
 
-  const headers = HOSTED ? { "X-Animesha-Hosted": "1" } : {};
+  const headers = HOSTED ? { "X-Animesha-Hosted": "1" } : (path.startsWith("/operations/") ? {"X-Operations":"1"} : {});
 
   const options = body === undefined ? { headers } : {
 
@@ -155,6 +155,7 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 
 const ICONS = {
 
+  eyeOff: '<path d="M3 3l18 18M10 5.2A10 10 0 0 1 12 5c6.4 0 10 7 10 7a19 19 0 0 1-3 3.9M6 6.8A19 19 0 0 0 2 12s3.6 7 10 7a11 11 0 0 0 5-1.3M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
 
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -381,6 +382,8 @@ const NAV = [
 
   { id: "overview", label: "Overview", icon: "grid" },
 
+  { href: "/operations", label: "Deliveries Dashboard", icon: "belt" },
+
   { id: "live", label: "Live view", icon: "video" },
 
   { id: "cameras", label: "Cameras", icon: "camera" },
@@ -427,6 +430,8 @@ function renderShell() {
 
           ${NAV.map((n) => n.section ? `<div class="nav-label">${n.section}</div>`
 
+    : n.href ? `<a href="${esc(n.href)}" title="Open simplified Deliveries Dashboard">${icon(n.icon)}<span>${n.label}</span></a>`
+
     : `<a href="#/${n.id}" data-nav="${n.id}">${icon(n.icon)}<span>${n.label}</span><span class="count" id="nav-${n.id}" hidden></span></a>`).join("")}
 
         </nav>
@@ -450,6 +455,8 @@ function renderShell() {
           <div class="title"><h1 id="pageTitle"></h1><small id="pageSub"></small></div>
 
           <div class="spacer"></div>
+
+          ${HOSTED ? "" : `<a class="btn sm" href="/operations" title="Switch to the simple Conveyor Deliveries dashboard" style="gap:6px;margin-right:4px">${icon("belt")}<span>Simple Dashboard</span></a>`}
 
           <button class="btn ghost sm" id="topbarRefreshBtn" title="Refresh console & data" style="gap:6px;margin-right:4px">${icon("refresh")}<span>Refresh</span></button>
 
@@ -509,6 +516,11 @@ function renderShell() {
 
 async function route() {
 
+  if (!HOSTED && (!location.hash || location.hash === "#" || location.hash === "#/")) {
+    location.replace("/operations");
+    return;
+  }
+
   const id = (location.hash.replace(/^#\/?/, "").split("?")[0]) || "overview";
 
   const page = PAGES[id] || PAGES.overview;
@@ -555,11 +567,41 @@ function every(ms, fn) {
 
 }
 
+// A running worker can spend its whole lifetime waiting for a remote camera.
+function cameraOffline(c) {
+  const status = c.connection_status || c.connection_state?.status;
+  if (status) return status !== "Connected";
+  return !!c.mac && !c.resolved_ip && !c.host;
+}
+
+function cameraMessage(c) {
+  const status = c.connection_status || c.connection_state?.status;
+  if (status === "Authentication Failed") return "Could not connect. Check the camera username and password.";
+  if (status === "Identity Mismatch") return "Could not connect. The device identity does not match this camera.";
+  const address = c.resolved_ip || c.host || c.connection_state?.resolved_ip;
+  return address ? "Could not connect to " + address + ". Check camera power and network access."
+    : "Could not connect. Camera not found on this network. Check camera power and Wi-Fi.";
+}
+
+async function cameraOverview() {
+  const [overview, details] = await Promise.all([
+    api("/api/insights/overview"), api("/api/cameras").catch(() => null)
+  ]);
+  const bySlot = new Map((details?.cameras || []).map(c => [c.slot,c]));
+  for (const row of overview.cameras) {
+    const cam = bySlot.get(row.slot);
+    row.unavailable = row.running && (!cam || cameraOffline(cam));
+    row.connected = row.running && !row.unavailable;
+    row.health = !cam ? "Status unavailable" : row.unavailable ? cameraMessage(cam) : "";
+  }
+  return overview;
+}
+
 async function refreshChrome() {
 
   try {
 
-    const o = await api("/api/insights/overview");
+    const o = await cameraOverview();
 
     app.site = o.site || "";
 
@@ -575,7 +617,7 @@ async function refreshChrome() {
 
       : `<span class="badge">${sync.enabled ? "Stopped" : "Off"}</span>`;
 
-    const running = o.cameras.filter((c) => c.running).length;
+    const running = o.cameras.filter((c) => c.connected).length;
 
     const counter = $("#nav-cameras");
 
@@ -1067,29 +1109,247 @@ function openImageViewer({ src, images = [], initialIndex = 0, title = "Item ima
 
 // ================================================================== OVERVIEW
 
+async function stopVideoJob(btn, id, ref) {
+  if (!id || btn.disabled || !confirm('Stop processing “' + ref + '”? Counts so far will be saved.')) return;
+  btn.disabled = true;
+  btn.textContent = "Stopping…";
+  try {
+    const result = await api("/operations/stop-video", {job_id:id});
+    toast(result.status === "completed" ? "Video already finished" : "Stop requested. Counts so far are kept.");
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = "Stop video processing";
+    toast(err.message, "bad");
+  }
+}
+
+function mountDeliveryOverview(host) {
+  host.innerHTML = `<section class="card" style="margin-bottom:16px">
+    <div class="card-head" style="flex-wrap:wrap;gap:12px">
+      <h2>Conveyor deliveries</h2>
+      <span data-health class="badge">Checking camera…</span>
+      <select data-cam aria-label="Conveyor camera" class="input sm right" style="width:auto;max-width:100%" hidden></select>
+    </div>
+    <div class="card-body">
+      <div data-setup hidden>
+        <p class="muted" style="margin:0 0 12px">Connect a conveyor camera to start counting bags and tracking deliveries.</p>
+        <a class="btn primary" href="#/cameras?add=1">${icon("plus")}Add camera</a>
+        <a class="btn" href="#/cameras">Manage cameras</a>
+        <a class="btn" href="/operations">Simple Dashboard</a>
+      </div>
+      <div data-videos></div>
+      <div data-panel hidden>
+        <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">
+          <div style="flex:2 1 340px;min-width:0">
+            <div data-ref class="muted small" style="overflow-wrap:anywhere"></div>
+            <div data-totals style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0"></div>
+            <dialog data-start-fields aria-label="Start delivery" style="width:min(420px,94vw);color:inherit;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:24px">
+              <form data-start-form style="display:grid;gap:16px">
+                <h2>Start delivery</h2>
+                <label>Delivery name<input autofocus required maxlength="80" pattern=".*\\S.*" class="input" data-name-inp placeholder="Truck 01 / PO-123" autocomplete="off"></label>
+                <label>Expected bags (optional)<input type="number" min="0" step="1" class="input" data-exp-inp placeholder="100"></label>
+                <div class="row"><button class="btn" data-cancel type="button">Cancel</button><button class="btn primary" type="submit">Start delivery</button></div>
+              </form>
+            </dialog>
+            <div class="row" style="flex-wrap:wrap;gap:12px">
+              <button class="btn primary" data-action disabled>Start delivery</button>
+              <button class="btn danger" data-finish disabled>Stop delivery</button>
+              <a data-live-link class="btn">Live view</a>
+              <a href="/operations" class="btn">Deliveries Dashboard</a>
+              <a class="small" href="#/cameras">Camera settings</a>
+            </div>
+            <div data-notice role="status" class="small muted" style="margin-top:8px"></div>
+          </div>
+          <img data-preview alt="Live conveyor" hidden style="width:min(100%,320px);border-radius:12px">
+        </div>
+        <details style="border-top:1px solid var(--border);padding-top:14px;margin-top:14px">
+          <summary style="cursor:pointer;font-weight:600">Daily totals &amp; delivery history</summary>
+          <div class="row" style="flex-wrap:wrap;gap:10px;margin:14px 0">
+            <input type="date" class="input sm" aria-label="History date" data-day style="width:auto">
+            <select class="input sm" aria-label="Report period" data-period style="width:auto"><option value="day">Day</option><option value="week">Week to date</option><option value="month">Month to date</option></select>
+            <button class="btn sm" data-today>Today</button><a data-export class="btn sm">Export CSV</a>
+          </div>
+          <h3>Daily totals</h3><p class="small muted">Includes bags counted between deliveries. Net = IN − OUT.</p>
+          <div class="table-wrap" data-days></div>
+          <h3 style="margin-top:16px" data-heading></h3>
+          <div class="table-wrap" data-runs></div>
+          <div data-alerts class="small muted"></div>
+        </details>
+      </div>
+      <div data-error role="alert" class="small"></div>
+    </div>
+  </section>`;
+  const field = name => host.querySelector(`[data-${name}]`);
+  const cam = field("cam"), day = field("day"), action = field("action"), preview = field("preview");
+  const startFields = field("start-fields"), nameInp = field("name-inp"), expInp = field("exp-inp"), finish = field("finish");
+  let current, saving = false, generation = 0, pinned = false, timer;
+  function table(key, title, rows, withExpected = false) {
+    field(key).innerHTML = rows.length ? `<table class="table"><thead><tr><th>${title}</th>${withExpected ? "<th>Expected</th>" : ""}<th>IN</th><th>OUT</th><th>Net</th></tr></thead>
+      <tbody>${rows.map((row) => {
+      if (withExpected) {
+        const [label, exp, i, o, id] = row;
+        return `<tr><td>${esc(label)} <button type="button" class="btn sm" data-rename="${Number(id)}">Rename</button></td><td>${exp != null ? num(exp) : "—"}</td><td>${num(i)}</td><td>${num(o)}</td><td><b>${num(i - o)}</b></td></tr>`;
+      }
+      const [label, i, o] = row;
+      return `<tr><td>${esc(label)}</td><td>${num(i)}</td><td>${num(o)}</td><td><b>${num(i - o)}</b></td></tr>`;
+    }).join("")}</tbody></table>` : '<p class="muted">No deliveries for this date.</p>';
+  }
+  function show(d, query) {
+    current = d;
+    field("error").textContent = "";
+    field("setup").hidden = !!d.slot;
+    field("panel").hidden = !d.slot;
+    field("videos").replaceChildren(...(d.videos || []).map(job => {
+      const row = document.createElement("p"), btn = document.createElement("button");
+      btn.className = "btn bad";
+      btn.disabled = job.stopping;
+      btn.textContent = job.stopping ? "Stopping…" : "Stop video processing";
+      btn.onclick = () => stopVideoJob(btn, job.job_id, job.ref);
+      row.append("Video · " + job.ref + " · " + job.percent + "% ", btn);
+      return row;
+    }));
+    const health = field("health");
+    health.textContent = !d.slot ? "Setup required" : !d.running ? "Camera stopped" : !d.online ? "Waiting for video" : (d.named && !d.counting) ? "Switching delivery…" : "Counting";
+    health.className = "badge " + (d.online && d.counting ? "ok" : "warn");
+    cam.hidden = Object.keys(d.cameras).length < 2;
+    if (startFields.open && (d.named || d.slot !== startFields.dataset.slot)) startFields.close();
+    cam.disabled = saving;
+    if (!d.slot) return;
+    const list = JSON.stringify(d.cameras);
+    if (cam.dataset.options !== list) {
+      cam.replaceChildren(...Object.entries(d.cameras).map(([id,label]) => new Option(label || id,id)));
+      cam.dataset.options = list;
+    }
+    cam.value = d.slot;
+    const run = d.deliveries.find(r => r.ref === d.current);
+    const [i,o] = d.named ? [run?.received || 0,run?.returned || 0] : d.today_counts;
+    field("ref").textContent = (d.cameras[d.slot] || d.slot) + " · " + (d.named ? ("Active delivery " + d.current + (d.expected != null ? ` · Expected: ${d.expected} bags` : "")) : "Today · " + d.today);
+    const tiles = [["Net bags",i-o,"var(--brand)"],["IN",i,"var(--series-in)"],["OUT",o,"var(--series-out)"]];
+    if (d.named && d.expected != null) tiles.push(["Expected", d.expected, "var(--text)"]);
+    field("totals").style.gridTemplateColumns = `repeat(${tiles.length},1fr)`;
+    field("totals").innerHTML = tiles.map(([title,n,color]) =>
+      `<div><span class="muted small">${title}</span><strong style="display:block;font-size:clamp(24px,3vw,38px);color:${color};font-variant-numeric:tabular-nums">${num(n)}</strong></div>`).join("");
+    action.disabled = saving || d.named || !d.slot;
+    finish.disabled = saving || !d.named;
+    field("live-link").href = "#/live?camera=" + encodeURIComponent(d.slot);
+    if (d.online) {
+      preview.onload = () => { preview.hidden = !current?.online; };
+      preview.onerror = () => { preview.hidden = true; };
+      preview.src = "/operations/photo?slot=" + encodeURIComponent(d.slot) + "&t=" + Date.now();
+    } else preview.hidden = true;
+    if (!pinned && document.activeElement !== day) day.value = d.today;
+    const date = query.get("date") || d.today;
+    query.set("slot",d.slot);
+    field("export").href = "/operations/export?" + query;
+    table("days","Date",d.rows);
+    field("heading").textContent = "Deliveries · " + date;
+    table("runs","Delivery Name",d.deliveries.filter(r => !r.daily && r.started.slice(0,10)<=date && (r.ended || d.today).slice(0,10)>=date)
+      .map(r => [r.ref + (r.ref===d.current ? " · Active" : ""), r.expected ?? null, r.received, r.returned, r.id]), true);
+    field("alerts").textContent = d.alerts.map(a => a.time+" "+a.reason).join(" · ");
+  }
+  async function refresh() {
+    clearTimeout(timer);
+    if (saving || !host.isConnected) return;
+    const id = ++generation;
+    const query = new URLSearchParams({slot:cam.value, date:pinned ? day.value : "", period:field("period").value});
+    try {
+      const data = await api("/operations/summary?" + query);
+      if (id === generation && host.isConnected) show(data,query);
+    } catch (e) {
+      if (id !== generation) return;
+      startFields.close();
+      action.disabled = finish.disabled = true;
+      preview.hidden = true;
+      field("health").className = "badge bad";
+      field("health").textContent = "Disconnected";
+      field("error").textContent = "Cannot refresh counts. Retrying…";
+    }
+    if (id === generation && host.isConnected) timer = setTimeout(refresh,3000);
+  }
+  field("runs").onclick = async e => {
+    const button = e.target.closest("[data-rename]");
+    if (!button || saving) return;
+    const row = current.deliveries.find(r => r.id === Number(button.dataset.rename));
+    if (!row) return;
+    const name = window.prompt("New delivery name", row.ref);
+    if (name === null || name.trim() === row.ref) return;
+    generation++;
+    saving = cam.disabled = action.disabled = finish.disabled = true;
+    try {
+      const result = await api("/operations/rename", {slot:current.slot, id:row.id, ref:row.ref, name:name.trim()});
+      field("notice").textContent = "Renamed to " + result.ref;
+      toast("Delivery renamed");
+    } catch (err) { toast(err.message, "bad"); }
+    finally { saving = cam.disabled = false; refresh(); }
+  };
+  action.onclick = () => {
+    if (saving || !current?.slot || current.named) return;
+    startFields.dataset.slot = current.slot;
+    startFields.showModal();
+  };
+  field("cancel").onclick = () => startFields.close();
+  startFields.onclose = () => field("start-form").reset();
+  field("start-form").onsubmit = e => {
+    e.preventDefault();
+    if (action.disabled || startFields.dataset.slot !== current.slot) return;
+    submitDelivery(false);
+    startFields.close();
+  };
+  finish.onclick = () => submitDelivery(true);
+  async function submitDelivery(ending) {
+    if (saving || !current?.slot || ending !== !!current.named) return;
+    generation++;
+    saving = cam.disabled = action.disabled = finish.disabled = true;
+    field("notice").textContent = "Saving…";
+    try {
+      const reqPayload = current.named
+        ? { slot: current.slot, ref: current.current }
+        : { slot: current.slot, name: (nameInp?.value || "").trim(), expected_bags: (expInp?.value || "").trim() };
+      const result = await api(current.named ? "/operations/finish" : "/operations/begin", reqPayload);
+      if (!current.named) {
+        if (nameInp) nameInp.value = "";
+        if (expInp) expInp.value = "";
+      }
+      field("notice").textContent = (current.named ? "Finished " : "Started ") + result.ref;
+      pinned = false;
+    } catch (e) { field("notice").textContent = e.message; }
+    finally { saving = cam.disabled = false; refresh(); }
+  };
+  cam.onchange = () => { action.disabled = finish.disabled = preview.hidden = true; field("notice").textContent = ""; refresh(); };
+  day.onchange = () => { pinned = !!day.value; refresh(); };
+  field("today").onclick = () => { pinned = false; refresh(); };
+  field("period").onchange = refresh;
+  refresh();
+  return () => { generation++; clearTimeout(timer); };
+}
+
 PAGES.overview = async (el) => {
+  const delivery = document.createElement("div");
+  const summary = document.createElement("div");
+  el.replaceChildren(delivery, summary);
+  const stopDelivery = HOSTED ? () => {} : mountDeliveryOverview(delivery);
 
   const draw = async () => {
 
-    const o = await refreshChrome() || await api("/api/insights/overview");
+    const o = await refreshChrome() || await cameraOverview();
 
     const t = o.today;
 
-    const running = o.cameras.filter((c) => c.running).length;
+    const running = o.cameras.filter((c) => c.connected).length;
 
-    const problems = o.cameras.filter((c) => c.exited || (c.due && !c.running));
+    const problems = o.cameras.filter((c) => c.unavailable || c.exited || (c.due && !c.running));
 
     const hours = o.hourly.map((h, i) => ({ i, ...h })).filter((h) => h.i >= 6 && h.i <= 23);
 
     const setup = [];
 
-    if (!o.cameras.length) setup.push(["camera", "Add your first camera", "Find cameras on this network and connect them.", "#/cameras?add=1"]);
+    if (!o.cameras.length && HOSTED) setup.push(["camera", "Add your first camera", "Find cameras on this network and connect them.", "#/cameras?add=1"]);
 
     if (!o.sync.enabled) setup.push(["cloud", "Connect Stock2Track", "Send counts and insights to Stock2Track.", "#/settings"]);
 
     if (!o.password_set && !HOSTED) setup.push(["lock", "Protect this console", "Set a password so only staff can see faces and settings.", "#/settings?tab=security"]);
 
-    el.innerHTML = `
+    summary.innerHTML = `
 
       ${setup.length ? `<div class="card" style="margin-bottom:16px"><div class="card-head"><h2>Finish setting up</h2><span class="sub">${setup.length} step${setup.length > 1 ? "s" : ""} left</span></div>
 
@@ -1101,7 +1361,16 @@ PAGES.overview = async (el) => {
 
             <div class="grow"><div class="t">${t1}</div><div class="s">${t2}</div></div>${icon("chevron")}</a>`).join("")}</div></div>` : ""}
 
-      ${problems.length ? `<div class="callout bad" style="margin-bottom:16px">${icon("alert")}<div><b>${problems.length} camera${problems.length > 1 ? "s need" : " needs"} attention:</b> ${problems.map((c) => esc(c.label)).join(", ")} — ${problems.some((c) => c.exited) ? "stopped unexpectedly" : "should be running by schedule"}. <a href="#/cameras">Open cameras</a></div></div>` : ""}
+      ${problems.length ? `<div class="callout bad" style="margin-bottom:16px">${icon("alert")}<div><b>${problems.length} camera${problems.length > 1 ? "s need" : " needs"} attention:</b> ${problems.map((c) => esc(c.label + (c.health ? " — " + c.health : ""))).join(", ")} — ${problems.some((c) => c.exited) ? "stopped unexpectedly" : "should be running by schedule"}. <a href="#/cameras">Open cameras</a></div></div>` : ""}
+
+      ${(o.lan?.console_urls?.length) ? `<div class="card" style="margin-bottom:16px;padding:12px 16px"><div class="row wrap" style="gap:10px;align-items:center">
+        <div><b>Access from other laptops on same Wi-Fi:</b></div>
+        <code class="mono" style="user-select:all">${esc(o.lan.console_urls[0])}</code>
+        <button class="btn sm" type="button" data-copy-lan="${esc(o.lan.console_urls[0])}">Copy Console URL</button>
+        <code class="mono" style="user-select:all">${esc(o.lan.operations_urls[0])}</code>
+        <button class="btn sm" type="button" data-copy-lan="${esc(o.lan.operations_urls[0])}">Copy Deliveries URL</button>
+        <span class="muted small right">${o.lan.enabled ? "LAN listening ON" : "Run START_APPLICATION.bat or pass --host 0.0.0.0"} · If blocked, run <b>ALLOW_LAN_WIFI.bat</b> as Admin</span>
+      </div></div>` : ""}
 
       <div class="grid kpis">
 
@@ -1111,11 +1380,11 @@ PAGES.overview = async (el) => {
 
         ${kpi("box", "warn", "Items counted today", num(t.items), `${num(t.item_types)} item type${t.item_types === 1 ? "" : "s"}`)}
 
-        ${kpi("camera", problems.length ? "bad" : running ? "ok" : "warn", "Cameras running", `${running}<span class="muted" style="font-size:18px"> / ${o.cameras.length}</span>`,
+        ${kpi("camera", problems.length ? "bad" : running ? "ok" : "warn", "Cameras connected", `${running}<span class="muted" style="font-size:18px"> / ${o.cameras.length}</span>`,
 
       !o.cameras.length ? "none added yet" : problems.length ? `${problems.length} need attention`
 
-        : running === o.cameras.length ? "all running" : running ? `${o.cameras.length - running} idle` : "none started yet")}
+        : running === o.cameras.length ? "all connected" : running ? `${o.cameras.length - running} idle` : "none started yet")}
 
         ${kpi("cloud", o.sync.running ? "ok" : "bad", "Stock2Track sync", o.sync.running ? "Live" : (o.sync.enabled ? "Stopped" : "Off"), o.sync.running ? `${num(o.sync.queued)} waiting · last ${ago(o.sync.last)}` : "not sending")}
 
@@ -1139,11 +1408,11 @@ PAGES.overview = async (el) => {
 
           <div class="list" style="margin-top:8px">${o.cameras.length ? o.cameras.map((c) => `
 
-            <div class="list-row"><span class="status-dot ${c.running ? "ok" : c.exited ? "bad" : ""}"></span>
+            <div class="list-row"><span class="status-dot ${c.connected ? "ok" : c.unavailable || c.exited ? "bad" : ""}"></span>
 
               <div class="grow"><div class="t">${esc(c.label)}</div><div class="s">${ROLES[c.role]?.name || c.role} · ${esc(c.schedule)}</div></div>
 
-              <span class="badge ${c.running ? "ok" : c.exited ? "bad" : ""}">${c.running ? "Running" : c.exited ? "Stopped" : "Idle"}</span></div>`).join("")
+              <span class="badge ${c.connected ? "ok" : c.unavailable || c.exited ? "bad" : ""}">${c.connected ? "Connected" : c.unavailable ? "Offline" : c.exited ? "Stopped" : "Idle"}</span></div>`).join("")
 
         : `<div class="list-row muted">No cameras yet.</div>`}</div></div>
 
@@ -1170,12 +1439,20 @@ PAGES.overview = async (el) => {
         : `<div class="list-row muted">Nothing yet. Starts, stops and schedule changes appear here.</div>`}</div></div>
 
       </div>`;
+    $$("[data-copy-lan]", summary).forEach((btn) => btn.onclick = () => {
+      const txt = btn.dataset.copyLan;
+      if (txt && navigator.clipboard) navigator.clipboard.writeText(txt).catch(() => {});
+      toast(`Copied: ${txt}`);
+    });
 
   };
 
-  await draw();
-
-  return every(15000, draw);
+  const updateSummary = () => draw().catch(() => {
+    summary.textContent = "Site statistics unavailable. Retrying…";
+  });
+  updateSummary();
+  const stopSummary = every(15000, updateSummary);
+  return () => { stopDelivery(); stopSummary(); };
 
 };
 
@@ -1199,7 +1476,7 @@ PAGES.live = async (el) => {
   let lastConsoleId = null;
   let serverDisconnected = false;
   let lastKnownTotal = null;
-  let evDate = new Date().toISOString().slice(0, 10);
+  let evDate = todayIso();
   let evType = "crossings";
   let evDir = "all";
   let evExpr = "all";
@@ -1207,7 +1484,7 @@ PAGES.live = async (el) => {
   let cachedEventsRes = null;
 
   const stopPolling = () => {
-    if (timer) { try { timer(); } catch (_) {} timer = null; }
+    if (timer) { try { timer(); } catch (_) { } timer = null; }
     $$("img[data-live]", el).forEach((img) => { img.src = ""; });
   };
 
@@ -1216,6 +1493,7 @@ PAGES.live = async (el) => {
     if (!host) return;
     if ((cam?.purpose || "") === "conveyor_counting" || cam?.role === "belt") {
       const items = (cachedEventsRes?.items || []).filter((it) => {
+        if (evDate && evDate !== "all" && it.ts && String(it.ts).slice(0, 10) !== evDate) return false;
         if (evDir !== "all" && (it.direction || "") !== evDir) return false;
         if (evQuery.trim()) {
           const ql = evQuery.trim().toLowerCase();
@@ -1224,6 +1502,16 @@ PAGES.live = async (el) => {
         }
         return true;
       });
+      const countBadge = $("#liveEventsCount", el);
+      if (countBadge) countBadge.textContent = `${items.length} event${items.length === 1 ? "" : "s"} · ${evDate === "all" ? "all dates" : evDate}`;
+      const fmtBeltTime = (ts) => {
+        if (!ts) return "—";
+        const d = new Date(ts);
+        if (evDate === "all") {
+          return `${d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" })} · ${d.toLocaleTimeString("en-IN")}`;
+        }
+        return d.toLocaleTimeString("en-IN");
+      };
       const gallery = items.filter((it) => it.image).map((it, idx) => ({
         src: it.image,
         label: `#${idx + 1} · ${it.tag || it.label || "Item"} (${(it.direction || "in").toUpperCase()})`,
@@ -1234,13 +1522,13 @@ PAGES.live = async (el) => {
         <tbody>${items.slice(0, 50).map((it, idx) => `<tr>
           <td class="font-mono text-muted"><b>#${idx + 1}</b></td>
           <td>${it.image ? `<img class="item-snap-thumb" src="${media(it.image)}" data-live-zoom="${esc(it.image)}" loading="lazy" onerror="this.style.visibility='hidden'">` : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("box")}</div>`}</td>
-          <td style="white-space:nowrap">${it.ts ? new Date(it.ts).toLocaleTimeString("en-IN") : "—"}</td>
+          <td style="white-space:nowrap">${fmtBeltTime(it.ts)}</td>
           <td class="font-mono text-muted">${it.track_id != null ? `#${it.track_id}` : "—"}</td>
           <td><b>${esc(it.tag || it.label || "Item")}</b></td>
           <td><span class="badge ${it.direction === "out" ? "info" : "ok"}">${(it.direction || "in").toUpperCase()}</span></td>
           <td class="font-mono small">${esc(it.ref || "—")}</td>
           <td style="text-align:right">${it.image ? `<button class="btn sm icon-only ghost" data-live-zoom="${esc(it.image)}">${icon("expand")}</button>` : ""}</td>
-        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No captured items for this camera yet.</td></tr>`}</tbody>
+        </tr>`).join("") || `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">No captured items ${evDate === "all" ? "" : `on ${esc(evDate)} `}for this camera yet.</td></tr>`}</tbody>
       </table></div>`;
       $$("[data-live-zoom]", host).forEach((z) => z.onclick = () => {
         const src = z.dataset.liveZoom;
@@ -1288,8 +1576,8 @@ PAGES.live = async (el) => {
       <tbody>${visible.map((ev, idx) => `<tr>
         <td class="font-mono text-muted"><b>#${ev.event_no || (idx + 1)}</b></td>
         <td>${ev.snapshot
-          ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-live-zoom="${esc(ev.snapshot)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">`
-          : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
+        ? `<img class="item-snap-thumb" src="${media(ev.snapshot)}" data-live-zoom="${esc(ev.snapshot)}" loading="lazy" onerror="this.style.visibility='hidden'" title="Click to enlarge snapshot">`
+        : `<div style="width:52px;height:52px;background:var(--surface-3);border-radius:6px;display:grid;place-items:center">${icon("face")}</div>`}</td>
         <td style="white-space:nowrap"><div><b>${ev.ts ? new Date(ev.ts).toLocaleTimeString("en-IN") : "—"}</b></div><div class="sub small">${ev.provisional ? "Provisional" : (ev.event_kind === "sighting" ? "Face sighting" : "Line crossing")}</div></td>
         <td class="font-mono text-muted">${ev.track_id != null ? `#${ev.track_id}` : "—"}</td>
         <td><div style="font-weight:700">${esc(ev.display_name || "Visitor")} ${ev.expression ? `<span class="badge sm ghost">${esc(ev.expression)}${ev.expression_score != null ? ` ${Math.round(ev.expression_score * 100)}%` : ""}</span>` : ""}</div>${ev.matched_face ? `<div class="sub small"><a href="#/people?tab=faces&face=${encodeURIComponent(ev.matched_face)}" class="link">Inspect ${esc(ev.matched_face)} →</a></div>` : ""}</td>
@@ -1309,11 +1597,17 @@ PAGES.live = async (el) => {
     if (!cam) return;
     try {
       if ((cam.purpose || "") === "conveyor_counting" || cam.role === "belt") {
-        const res = await api("/api/items/recent?limit=100");
-        cachedEventsRes = { items: (res.items || []).filter((it) => !it.camera || it.camera === cam.slot) };
+        const res = await api(`/api/items/recent?limit=100&day=${encodeURIComponent(evDate)}&camera=${encodeURIComponent(cam.slot)}`);
+        const filteredItems = (res.items || []).filter((it) => (!it.camera && !it.camera_id) || (it.camera || it.camera_id) === cam.slot);
+        cachedEventsRes = { items: filteredItems, summary: res.summary || { total: filteredItems.length } };
       } else {
-        cachedEventsRes = await api(`/api/people/day_events?day=${encodeURIComponent(evDate)}&camera=${encodeURIComponent(cam.slot)}&type=all`);
+        const qDay = evDate === "all" ? todayIso() : evDate;
+        cachedEventsRes = await api(`/api/people/day_events?day=${encodeURIComponent(qDay)}&camera=${encodeURIComponent(cam.slot)}&type=all`);
       }
+      const dateNote = $("#liveStatDateNote", el);
+      if (dateNote) dateNote.textContent = evDate === "all" ? "Showing all recorded dates" : `Recorded on ${evDate}`;
+      const statTotal = $("#liveStatTotal", el);
+      if (statTotal && cachedEventsRes?.summary?.total != null) statTotal.textContent = num(cachedEventsRes.summary.total);
       renderEventsSection(cam);
     } catch (_) { }
   };
@@ -1405,12 +1699,14 @@ PAGES.live = async (el) => {
     }
 
     if (!activeSlot || !cameras.some((c) => c.slot === activeSlot)) {
-      const runningCam = cameras.find((c) => (c.service || {}).running);
+      const runningCam = cameras.find((c) => c.service?.running && !cameraOffline(c));
       activeSlot = (runningCam || cameras[0]).slot;
     }
     const cam = cameras.find((c) => c.slot === activeSlot) || cameras[0];
     const svc = cam.service || {};
     const isRunning = Boolean(svc.running);
+    const offline = cameraOffline(cam);
+    if (offline) editingLine = false;
     const aiCfg = cam.ai_config || {};
     const modelId = aiCfg?.model?.model_id || (cam.ai_runtime_state?.loaded_model_id) || "default";
     const purposeLabel = aiCfg?.purpose || cam.purpose || ROLES[cam.role]?.name || cam.role;
@@ -1428,7 +1724,7 @@ PAGES.live = async (el) => {
               ${cameras.map((c) => `<option value="${esc(c.slot)}" ${c.slot === cam.slot ? "selected" : ""}>${esc(c.label || c.slot)}</option>`).join("")}
             </select>
           </label>
-          <span class="badge ${isRunning ? "green" : "muted"}">${isRunning ? "● Running" : "○ Stopped"}</span>
+          <span class="badge ${offline ? "bad" : isRunning ? "green" : "muted"}">${offline ? "Offline" : isRunning ? "● Connected" : "○ Stopped"}</span>
           <button id="btnLiveToggle" class="btn sm ${isRunning ? "danger" : "primary"}">${isRunning ? icon("stop") + "Stop" : icon("play") + "Start"}</button>
           <button id="btnLiveLineToggle" class="btn sm">${icon("sliders")}${editingLine ? "View Stream" : "Adjust Line"}</button>
           <button id="btnLiveSettings" class="btn sm">${icon("settings")}Camera Settings</button>
@@ -1447,16 +1743,18 @@ PAGES.live = async (el) => {
           </div>
           <div class="card-body">
             <div id="liveVideoArea" style="position:relative;background:#000;border-radius:8px;overflow:hidden;min-height:360px;display:flex;align-items:center;justify-content:center">
-              ${(isRunning && !editingLine)
-                ? `<img id="liveMainImg" data-live="${esc(cam.slot)}" style="width:100%;height:auto;display:block" alt="Live Camera Stream">
+              ${offline ? `<div class="empty" style="padding:24px;text-align:center">
+                ${icon("wifi")}<h3>Camera offline</h3><p>${esc(cameraMessage(cam))}</p>
+                <p>${isRunning ? "Reconnecting automatically…" : "Start the camera to retry."}</p></div>` : (isRunning && !editingLine)
+        ? `<img id="liveMainImg" data-live="${esc(cam.slot)}" style="width:100%;height:auto;display:block" alt="Live Camera Stream">
                    <div id="liveStreamOverlay" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(15,23,42,0.82);color:#fff;z-index:2;padding:20px;text-align:center;gap:10px">
                      <div class="spinner" style="width:32px;height:32px;border:3px solid rgba(255,255,255,0.15);border-top-color:#38bdf8;border-radius:50%;animation:spin 0.8s linear infinite"></div>
                      <div id="liveStreamStatusText" style="font-size:13.5px;font-weight:600;color:#93c5fd">Connecting to ${esc(cam.label || cam.slot)}…</div>
                      <button type="button" id="btnLiveRetry" class="btn sm ghost">${icon("refresh")} Reconnect</button>
                    </div>`
-                : `<div id="liveLineEdMount" style="width:100%"></div>`}
+        : `<div id="liveLineEdMount" style="width:100%"></div>`}
             </div>
-            ${(editingLine || !isRunning) ? `
+            ${offline ? "" : (editingLine || !isRunning) ? `
               <div class="row" style="margin-top:12px;gap:8px">
                 <span class="small muted">Click/drag two points on the frame to set the virtual crossing line.</span>
                 <span class="right"></span>
@@ -1473,7 +1771,7 @@ PAGES.live = async (el) => {
             <div class="card stat-card" style="padding:16px;background:rgba(16,185,129,0.08);border-color:rgba(16,185,129,0.3)">
               <div class="small muted">TODAY CROSSINGS</div>
               <div id="liveStatTotal" style="font-size:36px;font-weight:700;color:#34d399;margin-top:4px">0</div>
-              <div class="small muted">Recorded on ${esc(evDate)}</div>
+              <div id="liveStatDateNote" class="small muted">${evDate === "all" ? "Showing all recorded dates" : `Recorded on ${esc(evDate)}`}</div>
             </div>
             <div class="card stat-card" style="padding:16px;background:rgba(79,70,229,0.08);border-color:rgba(79,70,229,0.3)">
               <div class="small muted">UNIQUE FACES TODAY</div>
@@ -1530,7 +1828,9 @@ PAGES.live = async (el) => {
             <span class="sub">Linked directly to <span class="font-mono">${esc(cam.slot)}</span> persisted logs · <span id="liveEventsCount">loading…</span></span>
           </div>
           <div class="right row wrap" style="gap:8px;align-items:center">
-            <input type="date" id="liveEvDate" class="input sm" value="${esc(evDate)}" style="width:auto">
+            <input type="date" id="liveEvDate" class="input sm" value="${evDate === "all" ? "" : esc(evDate)}" style="width:auto">
+            ${(cam.purpose || "") === "conveyor_counting" || cam.role === "belt" ? `
+              <button class="btn sm ${evDate === "all" ? "primary" : ""}" id="btnLiveEvAllDates" title="Show captured events across all dates">All Dates</button>` : ""}
             ${(cam.purpose || "") !== "conveyor_counting" && cam.role !== "belt" ? `
               <div class="segmented" id="liveEvTypeSeg">
                 <button class="${evType === "crossings" ? "on" : ""}" data-type="crossings">Crossings</button>
@@ -1553,7 +1853,11 @@ PAGES.live = async (el) => {
     `;
 
     // Stream / Line bindings
-    if (isRunning && !editingLine) {
+    if (offline) {
+      $("#btnLiveLineToggle", el).disabled = true;
+      $("#btnLiveExpand", el).disabled = true;
+      $("#liveTracksList", el).textContent = "Camera offline";
+    } else if (isRunning && !editingLine) {
       const img = $("#liveMainImg", el);
       const overlay = $("#liveStreamOverlay", el);
       const statusTxt = $("#liveStreamStatusText", el);
@@ -1614,7 +1918,20 @@ PAGES.live = async (el) => {
     };
 
     // Event filters
-    $("#liveEvDate", el).onchange = (e) => { evDate = e.target.value || new Date().toISOString().slice(0, 10); loadEventsForCam(cam); };
+    $("#liveEvDate", el).onchange = (e) => {
+      evDate = e.target.value || ((cam.purpose || "") === "conveyor_counting" || cam.role === "belt" ? "all" : todayIso());
+      const allBtn = $("#btnLiveEvAllDates", el);
+      if (allBtn) allBtn.classList.toggle("primary", evDate === "all");
+      loadEventsForCam(cam);
+    };
+    $("#btnLiveEvAllDates", el)?.addEventListener("click", () => {
+      const nextAll = evDate !== "all";
+      evDate = nextAll ? "all" : todayIso();
+      const inp = $("#liveEvDate", el);
+      if (inp) inp.value = nextAll ? "" : evDate;
+      $("#btnLiveEvAllDates", el)?.classList.toggle("primary", nextAll);
+      loadEventsForCam(cam);
+    });
     $$("#liveEvTypeSeg [data-type]", el).forEach((b) => b.onclick = () => { evType = b.dataset.type; $$("#liveEvTypeSeg button", el).forEach((x) => x.classList.toggle("on", x === b)); renderEventsSection(cam); });
     $$("#liveEvDirSeg [data-dir]", el).forEach((b) => b.onclick = () => { evDir = b.dataset.dir; $$("#liveEvDirSeg button", el).forEach((x) => x.classList.toggle("on", x === b)); renderEventsSection(cam); });
     $("#liveEvExprFilter", el)?.addEventListener("change", (e) => { evExpr = e.target.value; renderEventsSection(cam); });
@@ -1622,14 +1939,33 @@ PAGES.live = async (el) => {
     $("#btnLiveEvRefresh", el).onclick = () => loadEventsForCam(cam);
 
     await loadEventsForCam(cam);
+    const selector = $("#liveCamSelect", el);
+    let checking = false;
+    const refreshConnection = async () => {
+      if (checking || !selector.isConnected || editingLine) return;
+      checking = true;
+      try {
+        const fresh = (await api("/api/cameras")).cameras.find(c => c.slot === cam.slot);
+        if (selector.isConnected && activeSlot === cam.slot && !editingLine &&
+            (!fresh || cameraOffline(fresh) !== offline || !!fresh.service?.running !== isRunning ||
+             fresh.service?.pid !== svc.pid || fresh.connection_status !== cam.connection_status)) {
+          await render();
+        }
+      } catch (_) { /* Retry on the next status poll. */ }
+      finally { checking = false; }
+    };
     const pollCounts = async () => {
+      if (offline || !isRunning) return;
       try {
         const res = await api(`/api/cameras/live-counts?slot=${encodeURIComponent(cam.slot)}`);
-        applyCountsUI(res, cam);
+        if (selector.isConnected) applyCountsUI(res, cam);
       } catch (_) { }
     };
+    if (!selector.isConnected) return;
+    const cancelHealth = every(5000, refreshConnection);
+    const cancelCounts = every(2000, pollCounts);
+    timer = () => { cancelHealth(); cancelCounts(); };
     await pollCounts();
-    timer = every(2000, pollCounts);
   };
 
   await render();
@@ -1710,7 +2046,7 @@ function bindCameraTiles(root, cameras) {
         if (stateBadge) stateBadge.textContent = "Warming up";
         if (retryTimer) clearTimeout(retryTimer);
         retryTimer = setTimeout(() => {
-          if (img.isConnected && tile.dataset.running === "1") feed(img, c.slot);
+          if (img.isConnected && img.dataset.liveStarted === "1" && tile.dataset.running === "1") feed(img, c.slot);
         }, 2500);
         return;
       }
@@ -1720,14 +2056,15 @@ function bindCameraTiles(root, cameras) {
       if (stateBadge) stateBadge.textContent = isRunning ? "Connecting" : "Offline";
     };
 
-    const canConnectNow = Boolean((c.service || {}).running || c.resolved_ip || c.host || (c.connection_status && c.connection_status !== "Offline"));
+    const canConnectNow = !cameraOffline(c);
+    $("[data-expand]", tile).disabled = !canConnectNow;
     if (canConnectNow) {
       img.dataset.liveStarted = "1";
       feed(img, c.slot);
     } else {
       img.dataset.liveStarted = "0";
       overlay.hidden = false;
-      overlay.innerHTML = `${icon("wifi")}<br>Camera offline.<br><span class="small">Waiting for camera on the network…</span>`;
+      overlay.innerHTML = `${icon("wifi")}<br>Camera offline.<br><span class="small">${esc(cameraMessage(c))}</span>`;
       const stateBadge = $("[data-state]", tile);
       if (stateBadge) stateBadge.textContent = "Offline";
     }
@@ -1783,7 +2120,7 @@ function feed(img, slot) {
 
   const next = () => {
 
-    if (started && !img.isConnected) return;
+    if (img.dataset.liveStarted === "0" || (started && !img.isConnected)) return;
 
     started = true;
 
@@ -1814,7 +2151,14 @@ function updateTileStatus(root, c, forceReconnect = false) {
 
   const img = $("img[data-live]", tile);
   const overlay = $("[data-overlay]", tile);
-  const canConnectNow = Boolean(s.running || c.resolved_ip || c.host || (c.connection_status && c.connection_status !== "Offline"));
+  const canConnectNow = !cameraOffline(c);
+  $("[data-expand]", tile).disabled = !canConnectNow;
+  if (!canConnectNow && img) {
+    img.dataset.liveStarted = "0";
+    img.removeAttribute("src");
+    overlay.hidden = false;
+    overlay.textContent = cameraMessage(c);
+  }
   const workerChanged = Boolean(curPid && prevPid && curPid !== prevPid);
   const needsStreamRecover = Boolean(
     canConnectNow && (
@@ -1848,7 +2192,7 @@ function updateTileStatus(root, c, forceReconnect = false) {
   }
 
   const isErr = overlay && !overlay.hidden;
-  $("[data-state]", tile).textContent = isErr ? (s.running ? "Connecting" : "Offline") : (s.running ? "● Live" : "Idle");
+  $("[data-state]", tile).textContent = !canConnectNow ? "Offline" : isErr ? (s.running ? "Connecting" : "Offline") : (s.running ? "● Live" : "Idle");
 
   $("[data-since]", tile).textContent = s.running ? "since " + clock(s.since) : s.exited ? "stopped unexpectedly" : "";
 
@@ -1890,7 +2234,7 @@ PAGES.cameras = async (el) => {
 
             <td>${c.s2t_camera_id ? `<span class="badge brand">${esc(c.s2t_camera_id)}</span>` : `<span class="muted small">not linked</span>`}</td>
 
-            <td>${!c.enabled ? `<span class="badge">Disabled</span>` : s.running ? `<span class="badge ok"><span class="pulse"></span>Running</span>` : s.exited ? `<span class="badge bad">Stopped</span>` : `<span class="badge">Idle</span>`}</td>
+            <td>${!c.enabled ? `<span class="badge">Disabled</span>` : cameraOffline(c) ? `<span class="badge bad">Offline</span><div class="small muted" style="max-width:240px">${esc(cameraMessage(c))}</div>` : s.running ? `<span class="badge ok"><span class="pulse"></span>Running</span>` : s.exited ? `<span class="badge bad">Stopped</span>` : `<span class="badge">Idle</span>`}</td>
 
             <td class="num"><div class="row" style="justify-content:flex-end">
 
@@ -1927,7 +2271,7 @@ PAGES.cameras = async (el) => {
         thumb.style.visibility = "hidden";
       };
 
-      if ((c.service || {}).running) thumb.src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&t=${Date.now()}`);
+      if (c.service?.running && !cameraOffline(c)) thumb.src = url(`/snapshot?slot=${encodeURIComponent(c.slot)}&t=${Date.now()}`);
 
       else thumb.style.visibility = "hidden";
 
@@ -2626,7 +2970,7 @@ function scheduleEditor(container, initial, onChange) {
 
     container.innerHTML = `
 
-      <div class="segmented">${[["always", "24 hours"], ["hours", "Set hours"], ["manual", "Manual"]].map(([m, l]) =>
+      <div class="segmented">${[["always", "Continuous · 24 hours"], ["hours", "Scheduled"], ["manual", "Manual"]].map(([m, l]) =>
 
       `<button data-mode="${m}" class="${s.mode === m ? "on" : ""}">${l}</button>`).join("")}</div>
 
@@ -2841,7 +3185,9 @@ function editCamera(c, onDone) {
       const mot = cfg.motion;
 
       const purposeMeta = purposesMap[aiState.purpose] || {};
-      const selectedModel = modelsList.find(m => m.file_name === mod.file_name || m.model_id === mod.model_id) || null;
+      const selectedModel = mod.model_id === "conveyor_printed_sacks"
+        ? {file_name:"Printed Sacks", compatible_engine:"OpenCV", classes:["sack"]}
+        : modelsList.find(m => m.file_name === mod.file_name || m.model_id === mod.model_id) || null;
       const modelClasses = (selectedModel && Array.isArray(selectedModel.classes) && selectedModel.classes.length)
         ? selectedModel.classes
         : ["person", "backpack", "handbag", "suitcase", "bottle", "box", "sack", "bag"];
@@ -3001,6 +3347,7 @@ function editCamera(c, onDone) {
               <label class="field">
                 <span>3. AI Model Selection</span>
                 <select id="aiModelSelect">
+                  ${mod.model_id === "conveyor_printed_sacks" ? '<option value="conveyor_printed_sacks" selected>Printed Sacks (dark belt)</option>' : ""}
                   ${modelsList.map(m => {
         const mid = m.model_id || m.file_name;
         const fn = m.file_name || mid;
@@ -3215,7 +3562,10 @@ function editCamera(c, onDone) {
         const pid = $("#aiPresetSelect", body)?.value;
         const p = presetsList.find(x => x.preset_id === pid);
         if (!p || !p.config) return;
-        const pCfg = ensureNestedAiConfig(p.config);
+        const pCfg = ensureNestedAiConfig(JSON.parse(JSON.stringify(p.config)));
+        if (pid === "conveyor_printed_sacks" && aiState.config.roi) {
+          pCfg.roi = JSON.parse(JSON.stringify(aiState.config.roi));
+        }
         aiState.purpose = p.purpose || pCfg.purpose || aiState.purpose;
         aiState.presetId = p.preset_id;
         aiState.config = pCfg;
@@ -3596,7 +3946,13 @@ function editCamera(c, onDone) {
 
         <label class="field"><span>User ID</span><input type="text" id="eUser" value="${esc(c.username || "admin")}"></label>
 
-        <label class="field"><span>Password</span><input type="password" id="eSecret" value="${esc(c.secret || "")}" placeholder="not set" autocomplete="new-password"></label>
+        <div class="field">
+          <span><label for="eSecret">Password</label></span>
+          <div class="camera-password">
+            <input type="password" id="eSecret" value="${esc(c.secret || "")}" placeholder="not set" autocomplete="new-password" spellcheck="false" autocapitalize="none">
+            <button type="button" id="eReveal" aria-controls="eSecret" disabled></button>
+          </div>
+        </div>
 
       </div>
 
@@ -3615,6 +3971,27 @@ function editCamera(c, onDone) {
     </div>`;
 
     renderConnBanner(c);
+
+    const password = $("#eSecret", body);
+    const reveal = $("#eReveal", body);
+    // An unchanged value is the API's mask. Preserve it for Save and Test.
+    const savedMask = password.defaultValue;
+    password.onfocus = () => {
+      if (savedMask && password.value === savedMask) password.select();
+    };
+    function updateVisibility(show) {
+      const saved = savedMask && password.value === savedMask;
+      reveal.disabled = !password.value || !!saved;
+      const visible = show && !reveal.disabled;
+      password.type = visible ? "text" : "password";
+      reveal.innerHTML = icon(visible ? "eyeOff" : "eye");
+      reveal.title = saved ? "Saved password is hidden. Type a new password to preview it."
+        : visible ? "Hide password" : "Show password";
+      reveal.setAttribute("aria-label", reveal.title);
+    }
+    password.oninput = () => updateVisibility(password.type === "text");
+    reveal.onclick = () => updateVisibility(password.type === "password");
+    updateVisibility(false);
 
     // Sync Fixed IP field state with Connection Mode toggle without wiping MAC
     const modeSel = $("#eConnMode", body);
@@ -3726,6 +4103,10 @@ function editCamera(c, onDone) {
 
       <div id="lineEd"><div class="skeleton" style="aspect-ratio:16/9"></div></div></div>`;
 
+    if (cameraOffline(c)) {
+      $("#lineEd", body).textContent = cameraMessage(c);
+      return;
+    }
     let snapTries = 0;
     const loadSnapshot = () => {
       const hostEl = $("#lineEd", body);
@@ -5615,8 +5996,17 @@ PAGES.items = async (el) => {
     const errorMsg = $("#videoErrorMsg", document);
     const startBtn = $("#btnStartVideoProcessing", document);
     const goToDelivBtn = $("#btnGoToDelivery", document);
+    if (startBtn && ["queued", "processing"].includes(j.status)) {
+      startBtn.disabled = true;
+      startBtn.textContent = "Processing…";
+    }
 
-    if (progSection && (j.status === "processing" || j.status === "completed")) {
+    for (const btn of $$("[data-stop-video]", document)) {
+      if (btn.dataset.stopVideo !== j.job_id) continue;
+      btn.hidden = !["processing","queued"].includes(j.status);
+      if (j.stopping) { btn.disabled = true; btn.textContent = "Stopping…"; }
+    }
+    if (progSection && ["processing","queued","completed","stopped"].includes(j.status)) {
       progSection.style.display = "block";
     }
     if (progPct) progPct.textContent = `${j.progress_percent || 0}%`;
@@ -5690,7 +6080,13 @@ PAGES.items = async (el) => {
       }
     }
 
-    if (j.status === "completed") {
+    if (j.status === "stopped") {
+      if (startBtn) { startBtn.disabled = false; startBtn.textContent = "Start Video Processing"; }
+      if (progTitle) progTitle.textContent = "Video stopped · Partial results saved";
+      if (badge) badge.textContent = "STOPPED";
+      if (completeNotice) completeNotice.style.display = "flex";
+      if (completeMsg) completeMsg.textContent = "Stopped · " + j.ref + " · " + j.in_count + " IN / " + j.out_count + " OUT saved";
+    } else if (j.status === "completed") {
       if (startBtn) {
         startBtn.disabled = false;
         startBtn.textContent = "Start Video Processing";
@@ -5751,7 +6147,11 @@ PAGES.items = async (el) => {
         activeVideoJob = j;
         updateVideoProgressDOM(j);
 
-        if (j.status === "completed") {
+        if (j.status === "completed" || j.status === "stopped") {
+          if (j.status === "stopped") {
+            videoUploadCardVisible = false;
+            toast("Video stopped. Partial results saved for " + j.ref);
+          }
           clearInterval(activeVideoPollInterval);
           clearInterval(activeFramePollInterval);
           activeVideoPollInterval = null;
@@ -5778,22 +6178,35 @@ PAGES.items = async (el) => {
     }, 600);
   }
 
-  async function deliveriesTab(body) {
+  let deliveryRequest = 0;
+  async function deliveriesTab(body, configure = false) {
+    const request = ++deliveryRequest;
+    const stale = () => request !== deliveryRequest || !body.isConnected;
     lastDeliveriesBody = body;
-    const [{ deliveries }, { cameras }, activeJobRes, uploadedVidsRes] = await Promise.all([
+    if (!body.firstElementChild) body.innerHTML = '<div role="status" class="card card-body">Loading deliveries…</div>';
+    try {
+      await renderDeliveries(body, configure, stale);
+    } catch (err) {
+      if (stale()) return;
+      body.innerHTML = '<div class="card card-body" role="alert">Could not load deliveries. <button class="btn sm">Retry</button></div>';
+      $("button", body).onclick = () => deliveriesTab(body, configure);
+      toast(err.message, "bad");
+    }
+  }
+
+  async function renderDeliveries(body, configure, stale) {
+    const [{ deliveries }, activeJobRes] = await Promise.all([
       api("/api/items/deliveries?days=30"),
-      api("/api/cameras"),
-      api("/api/deliveries/active_job").catch(() => null),
-      api("/api/deliveries/uploaded_videos").catch(() => null)
+      api("/api/deliveries/active_job").catch(() => null)
     ]);
-    const uploadedVideosList = uploadedVidsRes?.videos || [];
-    const uploadedVideoJobs = uploadedVidsRes?.jobs || [];
+    if (stale()) return;
     if (activeJobRes && activeJobRes.ok && activeJobRes.job) {
       const serverJob = activeJobRes.job;
+      if (serverJob.status === "queued") serverJob.status = "processing";
       if (serverJob.status === "processing" || !activeVideoJob || activeVideoJob.job_id === serverJob.job_id) {
         if (serverJob.status === "processing") {
           activeVideoJob = serverJob;
-        } else if (activeDeliveryRef && serverJob.ref === activeDeliveryRef && serverJob.status === "completed") {
+        } else if (serverJob.status === "stopped" || (activeDeliveryRef && serverJob.ref === activeDeliveryRef && serverJob.status === "completed")) {
           activeVideoJob = serverJob;
         } else {
           activeVideoJob = null;
@@ -5812,13 +6225,22 @@ PAGES.items = async (el) => {
       }
     }
 
-    const belts = cameras.filter((c) => c.role === "belt");
-    const settings = (await api("/api/settings")).settings;
+    // Defer camera lookups and upload history until the matching form opens.
+    const showUpload = videoUploadCardVisible || ["processing", "error"].includes(activeVideoJob?.status);
+    const showForm = configure || !deliveries.length;
+    const needCameras = showForm || showUpload;
+    const [{ cameras }, { settings = {} }, uploadedVidsRes] = needCameras ? await Promise.all([
+      api("/api/cameras"),
+      showForm ? api("/api/settings") : { settings: {} },
+      showUpload ? api("/api/deliveries/uploaded_videos").catch(() => null) : null
+    ]) : [{ cameras: [] }, { settings: {} }, null];
+    if (stale()) return;
+    const belts = cameras.filter(c => c.role === "belt");
+    const uploadedVideosList = uploadedVidsRes?.videos || [];
+    const uploadedVideoJobs = uploadedVidsRes?.jobs || [];
+    if (configure && !belts.length) toast("Configure a belt camera first.", "warn");
 
-    if (!deliveries.length && !belts.length && !activeVideoJob) {
-      body.innerHTML = `<div class="card">${emptyState("belt", "No deliveries yet", "Each belt run counts into a delivery — an invoice or PO number, or one per day.")}</div>`;
-      return;
-    }
+    // A recorded clip can start the first delivery even without a live camera.
 
     const hashPart = location.hash.includes("?") ? location.hash.split("?")[1] : "";
     const urlParams = new URLSearchParams(hashPart);
@@ -5852,10 +6274,12 @@ PAGES.items = async (el) => {
     }
 
     let delivDetails = null;
-    if (activeDeliveryRef) {
+    const selected = deliveries.find(d => d.ref === activeDeliveryRef);
+    if (activeDeliveryRef && !(selected?.ended && selected.source_type === "live" && selected.total_items === 0)) {
       try {
         // Fetch full delivery details directly from the dedicated endpoint
         const res = await api(`/api/items/delivery/details?ref=${encodeURIComponent(activeDeliveryRef)}`);
+        if (stale()) return;
         if (res && res.delivery && !res.error) {
           delivDetails = res;
         }
@@ -5967,10 +6391,12 @@ PAGES.items = async (el) => {
       }
     }
 
+    if (stale()) return;
     let dv = activeDeliveryRef ? (delivDetails?.delivery || deliveries.find((d) => d.ref === activeDeliveryRef)) : null;
     if (!dv && activeDeliveryRef && activeVideoJob && activeVideoJob.ref === activeDeliveryRef) {
       dv = {
         ref: activeVideoJob.ref,
+        source_type: "video",
         camera: `video (${activeVideoJob.build || 'test'})`,
         started: activeVideoJob.created_at || new Date().toISOString(),
         ended: (activeVideoJob.status === "completed") ? (activeVideoJob.finished_at || new Date().toISOString()) : null,
@@ -6087,11 +6513,13 @@ PAGES.items = async (el) => {
         </div>
 
         <div class="row wrap" style="gap:8px">
+          ${activeVideoJob?.status === "processing" ? `<button type="button" class="btn bad" data-stop-video="${esc(activeVideoJob.job_id)}">Stop video processing</button>` : ""}
+          ${selected && !selected.ended && selected.source_type === "live" ? `<button class="btn bad" data-stop-delivery="${esc(selected.ref)}" data-camera="${esc(selected.camera)}">Stop delivery</button>` : ""}
           <button class="btn sm primary" id="toggleUploadVideoBtn" style="background:#0ea5e9;border-color:#0ea5e9;display:flex;align-items:center;gap:6px">
             ${icon("upload")} Upload Conveyor Video
             ${activeVideoJob && activeVideoJob.status === "processing" ? `<span class="pulse" style="width:7px;height:7px;background:#38bdf8;border-radius:50%;margin-left:4px"></span><span class="badge sm" style="background:#38bdf8;color:#0f172a;font-size:10.5px;padding:1px 6px;font-weight:700">${activeVideoJob.progress_percent || 0}%</span>` : ""}
           </button>
-          ${belts.length ? `<button class="btn sm" id="toggleNewDeliveryBtn">${icon("plus")}Start / configure delivery</button>` : ""}
+          ${!needCameras || belts.length ? `<button class="btn sm" id="toggleNewDeliveryBtn">${icon("plus")}Start / configure delivery</button>` : ""}
         </div>
       </div>
 
@@ -6255,7 +6683,8 @@ PAGES.items = async (el) => {
           </div>
 
           <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:8px">
-            <button class="btn ghost" id="btnCancelVideoUpload">Cancel</button>
+            ${activeVideoJob?.status === "processing" ? `<button type="button" class="btn bad" data-stop-video="${esc(activeVideoJob.job_id)}">Stop video processing</button>` : ""}
+            <button class="btn ghost" id="btnCancelVideoUpload" ${activeVideoJob?.status === "processing" ? "hidden" : ""}>Cancel</button>
             <button class="btn primary" id="btnStartVideoProcessing" style="background:#0284c7;border-color:#0284c7;min-width:160px">
               Start Video Processing
             </button>
@@ -6350,7 +6779,7 @@ PAGES.items = async (el) => {
       </div>
 
       ${belts.length ? `
-        <div class="card" id="beltFormCard" style="margin-bottom:16px;display:${deliveries.length ? "none" : "block"}">
+        <div class="card" id="beltFormCard" style="margin-bottom:16px;display:${showForm ? "block" : "none"}">
           <div class="card-head"><h2>Now counting</h2><span class="sub">which delivery each belt camera counts into</span></div>
           <div class="card-body stack">${belts.map((b) => `
             <div class="grid-form" data-belt="${esc(b.slot)}" style="align-items:end">
@@ -6374,12 +6803,13 @@ PAGES.items = async (el) => {
         }
               </div>
               <div class="sub" style="margin-top:4px">
-                ${dvIsVideo ? "Source: Uploaded Video" : "Live Camera"}: <b>${esc(dv.camera)}</b> · Started: ${new Date(dv.started).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
-                ${dv.ended ? `· Closed: ${new Date(dv.ended).toLocaleString("en-IN", { hour: "2-digit", minute: "2-digit" })}` : ""}
+                ${dvIsVideo ? "Uploaded video" : "Camera"}: <b>${esc(dv.camera)}</b> · Started: ${new Date(dv.started).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
+                ${dv.ended ? `· Closed: ${new Date(dv.ended).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}` : ""}
               </div>
             </div>
             <div class="right" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              ${!dv.ended ? `<button class="btn sm bad" data-stop-delivery="${esc(dv.ref)}" data-camera="${esc(dv.camera)}">Stop Counting</button>` : ""}
+              ${!dv.ended && !dvIsVideo && selected?.source_type !== "live" ? `<button class="btn sm bad" data-stop-delivery="${esc(dv.ref)}" data-camera="${esc(dv.camera)}">Stop delivery</button>` : ""}
+              ${activeVideoJob?.status === "stopped" && activeVideoJob.ref === dv.ref ? '<span class="badge">Video stopped · Partial results</span>' : ""}
               <button class="btn sm ghost bad" id="btnDeleteDelivery" data-delete-delivery="${esc(dv.ref)}" data-delivery-id="${dv.id}" title="Permanently delete this delivery and its items" style="display:flex;align-items:center;gap:4px">
                 ${icon("trash")} Delete Delivery
               </button>
@@ -6416,7 +6846,7 @@ PAGES.items = async (el) => {
               <span class="badge ok" style="font-size:13px;height:24px">${summary.tagged_count} Tagged</span>
               ${summary.untagged_count > 0 ? `<span class="badge warn" style="font-size:13px;height:24px">${summary.untagged_count} Untagged</span>` : ""}
             </span>
-            <span class="sub small">${summary.tagged_count === summary.total_counted ? "100% catalog mapped" : "Action needed on untagged"}</span>
+            <span class="sub small">${!summary.total_counted ? "No items recorded" : summary.tagged_count === summary.total_counted ? "100% catalog mapped" : "Action needed on untagged"}</span>
           </div>
         </div>
 
@@ -6709,7 +7139,7 @@ PAGES.items = async (el) => {
                 </span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-                <span class="badge sm" style="font-size:10px;padding:1px 6px;background:${isVid ? 'rgba(56,189,248,0.14)' : 'rgba(34,197,94,0.14)'};color:${isVid ? '#38bdf8' : '#4ade80'};border:1px solid ${isVid ? 'rgba(56,189,248,0.28)' : 'rgba(34,197,94,0.28)'}">${isVid ? "Video" : "Live"}</span>
+                <span class="badge sm" style="font-size:10px;padding:1px 6px">${isVid ? "Video" : "Camera"}</span>
                 <span class="badge sm ${isSelected ? "brand" : "ghost"}" style="font-size:11px;font-family:sans-serif;${isSelected ? "background:#0284c7;color:#fff" : ""}">
                   ${count} ${count === 1 ? "item" : "items"}
                 </span>
@@ -6891,13 +7321,22 @@ PAGES.items = async (el) => {
 
     const toggleBtn = $("#toggleNewDeliveryBtn", body);
     if (toggleBtn) {
-      toggleBtn.onclick = () => {
+      toggleBtn.onclick = async () => {
+        if (!showForm) {
+          busy(toggleBtn, true, "Loading cameras");
+          try { await deliveriesTab(body, true); } finally { busy(toggleBtn, false); }
+          return;
+        }
         const form = $("#beltFormCard", body);
         if (form) form.style.display = form.style.display === "none" ? "block" : "none";
       };
     }
 
     // Video Upload & Process Controls
+    for (const btn of $$("[data-stop-video]", body)) {
+      const ref = activeVideoJob.ref;
+      btn.onclick = () => stopVideoJob(btn, btn.dataset.stopVideo, ref);
+    }
     const toggleUploadBtn = $("#toggleUploadVideoBtn", body);
     const uploadCard = $("#videoUploadCard", body);
     const closeUploadBtn = $("#btnCloseVideoUpload", body);
@@ -7066,7 +7505,8 @@ PAGES.items = async (el) => {
     }
 
     // Populate dynamic presets, models & camera configs for video processing
-    api("/api/deliveries/presets").then((res) => {
+    if (showUpload) api("/api/deliveries/presets").then((res) => {
+      if (stale()) return;
       if (!res || (!res.presets && !res.cameras)) return;
       deliveryPresetsMeta = { presets: res.presets || [], cameras: res.cameras || [], models: res.models || [] };
       if (modelSelect && Array.isArray(res.models)) {
@@ -7707,6 +8147,8 @@ PAGES.items = async (el) => {
           activeDeliveryRef = ref;
           history.replaceState(null, "", `#/items?tab=deliveries&delivery=${encodeURIComponent(ref)}`);
           if (progTitle) progTitle.textContent = `Processing video with ${meta.label || build} (${ref})...`;
+          if (activeVideoJob.status === "queued") activeVideoJob.status = "processing";
+          updateVideoProgressDOM(activeVideoJob);
           startVideoJobPolling(jobId, ref);
           setTimeout(() => { if (lastDeliveriesBody === body) deliveriesTab(body); }, 350);
 
@@ -7880,7 +8322,23 @@ PAGES.items = async (el) => {
       btn.onclick = async () => {
         busy(btn, true, "Stopping");
         try {
-          await api("/api/items/delivery/stop", { ref: btn.dataset.stopDelivery, slot: btn.dataset.camera });
+          const ref = btn.dataset.stopDelivery, slot = btn.dataset.camera;
+          const latest = (await api("/api/items/deliveries?days=30")).deliveries;
+          const open = latest.filter(d => d.camera === slot && !d.ended);
+          if (open.length !== 1 || open[0].ref !== ref) {
+            toast("The open delivery has changed. Check the refreshed list.", "warn");
+            return deliveriesTab(body);
+          }
+          // A running worker would reopen the same date-based reference.
+          if (ref.startsWith(slot + "-") && /^[0-9]{8}$/.test(ref.slice(slot.length + 1))) {
+            if (!confirm("Close this daily delivery and pause counting for " + slot + "? Restart the camera from Live View to resume counting.")) return;
+            await api("/api/cameras/stop", { slot });
+          }
+          await api("/api/items/delivery/stop", { ref, slot });
+          const check = await api("/api/items/deliveries?days=30");
+          if (!check.deliveries.some(d => d.camera === slot && d.ref === ref && d.ended)) {
+            throw new Error("Could not confirm closure. Refresh and check camera status.");
+          }
           toast(`Delivery '${btn.dataset.stopDelivery}' closed`);
           deliveriesTab(body);
         } catch (err) {

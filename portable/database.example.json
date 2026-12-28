@@ -1,0 +1,1 @@
+{"mode":"external","host":"db.example.invalid","port":5432,"dbname":"sangam_db","user":"sangam_app","password":"","admin":"sangam_admin","admin_password":"","sslmode":"verify-full","sslrootcert":""}

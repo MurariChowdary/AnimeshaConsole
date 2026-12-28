@@ -24,6 +24,8 @@ from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from . import evidence as media_store
+from .belt_daily import daily_delivery, StackReview, review_path, mark_boundaries
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
@@ -278,6 +280,10 @@ class UnifiedCameraWorker:
         self.face_stage: Optional[Any] = None
         self.group_store = None
         self.delivery_id: Optional[int] = None
+        self.delivery_day = None
+        self.delivery_ref = ""
+        self.frame_at = 0.0
+        self.stack_review = StackReview()
         self.look_model = None
         self.config_version = "cfg-init"
 
@@ -325,7 +331,11 @@ class UnifiedCameraWorker:
         det_method = (det_sec.get("detection_method") or "ai").strip().lower()
         model_id = mod_cfg["model_id"]
         req_size = int(mod_cfg.get("input_size") or 640)
-        if det_method == "motion":
+        printed = det_method == "motion" and model_id == "conveyor_printed_sacks"
+        if printed:
+            from .ai.printed_sacks import PrintedSackDetector
+            self.detector = PrintedSackDetector()
+        elif det_method == "motion":
             from .ai.motion_detector import ConveyorMotionDetector
             self.detector = ConveyorMotionDetector(work_width=min(req_size, 420) if req_size > 0 else 420)
         elif det_method == "hybrid":
@@ -356,8 +366,11 @@ class UnifiedCameraWorker:
         cnt_cfg = norm_cfg.get("counting", {})
         if cnt_cfg.get("enabled", True):
             vl = _resolve_virtual_line(line_obj, preset_name, cnt_cfg)
+            if printed:
+                vl.margin_norm = 0.025
             self.counting_engine = DirectionalCountingEngine(
                 line=vl,
+                settle_hits=4 if printed else 1,
                 stationary_suppression_enabled=bool(trk_cfg.get("stationary_suppression_enabled", True)),
                 min_displacement_norm=float(trk_cfg.get("min_displacement_norm", 0.03)),
                 min_hits_before_crossing=int(cnt_cfg.get("min_hits_before_crossing", 3)),
@@ -433,19 +446,47 @@ class UnifiedCameraWorker:
             from .item_fingerprint import LookModel
             self.group_store = GroupStore(self.belt_db)
             delivery_ref = f"{self.slot}-{datetime.now():%Y%m%d}"
-            try:
+            d_val = ""
+            if not self.config_json_path:
                 cs = ConfigStore(self.config_db)
-                d_val = (cs.setting(f"belt.{self.slot}.delivery") or "").strip()
-                if d_val:
-                    delivery_ref = d_val
-                cs.close()
-            except Exception:
-                pass
-            self.delivery_id, _ = self.group_store.start_delivery(delivery_ref, self.slot, None)
+                try:
+                    d_val = (cs.setting(f"belt.{self.slot}.delivery") or "").strip()
+                    delivery_ref = d_val or delivery_ref
+                finally:
+                    cs.close()
+            if not self.config_json_path and not d_val:
+                self._rotate_day(datetime.now().astimezone())
+            else:
+                self.delivery_ref = d_val
+                self.delivery_id, _ = self.group_store.start_delivery(delivery_ref, self.slot, None)
             try:
                 self.look_model = LookModel(Path(resolve_default_models_dir()))
             except Exception:
                 self.look_model = None
+
+    def _sync_delivery(self, now):
+        if not self.group_store or self.test_mode or self.config_json_path:
+            return
+        # Re-read before committing an event, including the first frame after an outage.
+        from contextlib import closing
+        with closing(sqlite3.connect(Path(self.config_db).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            row = db.execute("SELECT value FROM settings WHERE key=?", (f"belt.{self.slot}.delivery",)).fetchone()
+        ref = row[0].strip() if row else ""
+        if ref != self.delivery_ref:
+            self.group_store.end_delivery(self.delivery_id)
+            self.delivery_day = None
+            if ref:
+                self.delivery_id, _ = self.group_store.start_delivery(ref, self.slot, None)
+            else:
+                self._rotate_day(now)
+            self.delivery_ref = ref
+        elif not ref:
+            self._rotate_day(now)
+
+    def _rotate_day(self, now):
+        if self.delivery_day != now.date():
+            self.delivery_id = daily_delivery(self.group_store, self.slot, now)
+            self.delivery_day = now.date()
 
     def _init_face_stage(self) -> None:
         """Enable YuNet + SFace unique-visitor & staff recognition alongside people counting."""
@@ -548,7 +589,7 @@ class UnifiedCameraWorker:
         cv2.putText(annotated, f"#{evt.track_id} {evt.class_name} | {evt.direction}", (x1, max(18, y1 - 8)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.6, (34, 197, 94), 2, cv2.LINE_AA)
         snap_path = snap_dir / snap_fname
-        cv2.imwrite(str(snap_path), annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        media_store.imwrite(str(snap_path), annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
         rel_snap = f"data/snapshots/{'test' if self.test_mode else self.slot}/{snap_fname}"
 
         with self.lock:
@@ -589,6 +630,8 @@ class UnifiedCameraWorker:
                 snapshot_path=rel_snap,
             )
         elif purpose == "conveyor_counting" and self.group_store is not None and self.delivery_id is not None:
+            captured_at = datetime.now().astimezone()
+            self._sync_delivery(captured_at)
             crop = frame[y1:y2, x1:x2] if (x2 - x1 >= 16 and y2 - y1 >= 16) else None
             fp = None
             if self.look_model and crop is not None:
@@ -604,16 +647,24 @@ class UnifiedCameraWorker:
             if row:
                 group_id = row[0]
             else:
-                cur2 = self.group_store.connection.execute(
-                    "INSERT INTO item_groups (name, created) VALUES (?, ?)",
-                    (evt.class_name.title(), datetime.now().isoformat(timespec="seconds")),
+                from .item_groups import _blob, HUE_BINS
+                name = evt.class_name.title()
+                self.group_store.connection.execute(
+                    "INSERT INTO item_groups (name, created, look_sum, hue_sum, sample) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT(name) DO NOTHING",
+                    (name, datetime.now().isoformat(timespec="seconds"),
+                     _blob(fp.look if fp else np.zeros(1280)),
+                     _blob(fp.hue if fp else np.zeros(HUE_BINS)), rel_snap),
                 )
-                group_id = cur2.lastrowid
+                group_id = self.group_store.connection.execute(
+                    "SELECT id FROM item_groups WHERE name=?", (name,)
+                ).fetchone()[0]
+            import uuid
             self.group_store.connection.execute(
-                "INSERT INTO items (delivery_id, group_id, track_id, direction, camera_id, ts, image) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO items (delivery_id, group_id, track_id, direction, camera_id, ts, image, event_uuid) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (self.delivery_id, group_id, evt.track_id, direction_lower, self.slot,
-                 datetime.now().astimezone().isoformat(timespec="seconds"), rel_snap),
+                 captured_at.isoformat(timespec="seconds"), rel_snap, str(uuid.uuid4())),
             )
             self.group_store.connection.commit()
 
@@ -645,6 +696,9 @@ class UnifiedCameraWorker:
                 "fps": round(self.fps, 1),
                 "det_fps": round(self.det_fps, 1),
                 "det_latency_ms": round(self.latency_ms, 1),
+                "frame_age": round(time.monotonic()-self.frame_at,1) if self.frame_at else None,
+                "delivery_ref": self.delivery_ref,
+                "inference_engine": getattr(getattr(self.detector, "belt_backend", None), "engine", "default"),
                 "raw_detections": self.raw_detections_last,
                 "active_detections": self.accepted_detections_last,
                 "rejected_detections": self.rejected_detections_last,
@@ -691,6 +745,7 @@ class UnifiedCameraWorker:
 
     def _reset_transient_tracking_state(self) -> None:
         """Reset transient tracks & preview buffers after stream recovery without losing committed counts."""
+        self.stack_review = StackReview()
         with self.lock:
             self._cached_detections_reset = True
             self.active_tracks_last = 0
@@ -783,10 +838,17 @@ class UnifiedCameraWorker:
                         time.sleep(0.3)
                         if not is_file_source:
                             cap.release()
-                            cap = ResilientCapture(self.source, drain=True)
+                            cap = ResilientCapture(self.source, drain=True,
+                                source_resolver=hooks["source_resolver"] if hooks else None,
+                                on_reconnect=hooks["on_reconnect"] if hooks else None,
+                                on_failure=hooks["on_failure"] if hooks else None,
+                                allow_initial_offline=bool(hooks))
                         continue
 
                 wall_now = time.time()
+                self.frame_at = time.monotonic()
+                if self.delivery_day:
+                    self._rotate_day(datetime.now().astimezone())
                 frame_count += 1
                 total_frames_processed += 1
                 if is_file_source and video_clock is not None:
@@ -803,6 +865,7 @@ class UnifiedCameraWorker:
                 if wall_now - last_cfg_poll >= 1.0:
                     last_cfg_poll = wall_now
                     try:
+                        self._sync_delivery(datetime.now().astimezone())
                         new_cfg, new_line, new_preset = self._load_camera_record()
                         new_raw_hash = hashlib.sha1(
                             json.dumps({"cfg": new_cfg, "line": new_line, "preset": new_preset}, sort_keys=True).encode("utf-8")
@@ -863,6 +926,14 @@ class UnifiedCameraWorker:
                     det_for_track = [d for d in cached_detections if d.class_name.lower() != "person"]
 
                 tracks = self.tracker.update(det_for_track, timestamp=now)
+                if (self.group_store and not is_file_source and
+                        "sack" in (det_cfg.get("target_classes") or []) and total_frames_processed % stride == 0):
+                    alert = self.stack_review.observe(tracks, datetime.now().astimezone())
+                    if alert:
+                        try:
+                            self.stack_review.save(review_path(Path(self.belt_db), self.slot), alert)
+                        except OSError as exc:
+                            log.warning("Could not save review flag: %s", exc)
                 fh, fw = frame.shape[:2]
 
                 face_frame = None
@@ -914,6 +985,8 @@ class UnifiedCameraWorker:
                 # Draw preview stream frame
                 if self.streamer and self.streamer.watched:
                     ann = frame.copy()
+                    if len(tracks)>1 and "sack" in (det_cfg.get("target_classes") or []):
+                        mark_boundaries(ann,tracks)
                     if self.roi_box:
                         rx1, ry1, rx2, ry2 = self.roi_box.to_pixel(fw, fh)
                         cv2.rectangle(ann, (rx1, ry1), (rx2, ry2), (34, 197, 94), 2)

@@ -22,6 +22,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from . import evidence as media_store
 from urllib.parse import parse_qs, urlparse
 
 import cv2
@@ -717,7 +718,7 @@ class TestModeRunner:
             crop = frame[y1:y2, x1:x2].copy()
             filename = f"crop_{track_id}_{direction}_{int(time.time()*1000)}.jpg"
             out_path = crops_dir / filename
-            cv2.imwrite(str(out_path), crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            media_store.imwrite(str(out_path), crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
             return crop, f"/media?path=data/snapshots/crops/{filename}"
         except Exception as e:
             log.warning(f"Crop save failed: {e}")
@@ -830,7 +831,7 @@ class TestModeRunner:
 
             filename = f"crossing_{track_id}_{direction}_{int(time.time()*1000)}.jpg"
             out_path = snap_dir / filename
-            cv2.imwrite(str(out_path), annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            media_store.imwrite(str(out_path), annotated, [cv2.IMWRITE_JPEG_QUALITY, 85])
             return f"/media?path=data/snapshots/test/{filename}"
         except Exception as e:
             log.warning(f"Snapshot save failed: {e}")

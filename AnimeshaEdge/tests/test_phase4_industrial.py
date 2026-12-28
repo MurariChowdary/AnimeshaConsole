@@ -32,6 +32,29 @@ def test_industrial_synonyms_and_registry():
             assert len(m_map["yolov8s_world_industrial"]["classes"]) == 16
 
 
+def test_sack_profile():
+    import json
+    sys.path.insert(0, str(ROOT))
+    from src.camera_ai_config import BUILTIN_PRESETS, parse_imported_ai_config
+    cfg = BUILTIN_PRESETS["conveyor_sacks_roi"]["config"]
+    d = cfg["detection"]
+    assert d["detection_method"] == "ai" and cfg["motion"]["mode"] == "off"
+    assert cfg["roi"]["enabled"] and cfg["counting"]["mode"] == "line"
+    assert d["class_masking_enabled"] and d["exclude_people_from_counts"]
+    allowed = expand_allowed_classes(d["target_classes"], d["conveyor_alias_fallback"])
+    for label in ["jute bag", "rice bag", "paper gift bag", "woven bag"]:
+        assert is_class_allowed(label, allowed)
+    for label in ["person", "moving_item", "backpack", "pillow", "box", "package"]:
+        assert not is_class_allowed(label, allowed)
+    # Existing installations import the same settings as a custom profile.
+    path = ROOT.parent / "Sangam-Sacks-ROI.json"
+    imported = parse_imported_ai_config(json.loads(path.read_text(encoding="utf-8")))
+    for section in ("model", "detection", "roi", "tracking", "counting", "motion"):
+        for key, value in cfg[section].items():
+            assert imported[section][key] == value, (section, key)
+
+
 if __name__ == "__main__":
     test_industrial_synonyms_and_registry()
+    test_sack_profile()
     print("ALL PHASE 4 INDUSTRIAL MODEL TESTS PASSED!")

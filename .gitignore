@@ -81,3 +81,17 @@ training_runs/
 *.mkv
 *.webm
 
+
+.edge-build/
+.edge-work/
+.portable-env/
+/dist/
+/SangamConveyorBelt.rar
+/releases/
+/assets/Events/
+/assets/ReferenceScreenshots/
+*.db-wal
+*.db-shm
+/Check-OfficeCamera.ps1
+/IMOU-Office-Bright-Belt.json
+/Sangam-Sacks-ROI.json

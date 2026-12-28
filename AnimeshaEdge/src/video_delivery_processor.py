@@ -25,6 +25,7 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from . import evidence as media_store
 from typing import Any
 
 import cv2
@@ -157,6 +158,8 @@ class VideoJob:
     peak_latency_ms: float = 0.0
     diagnostic_message: str = ""
     job_config: dict[str, Any] = field(default_factory=dict)
+    stop_requested: threading.Event = field(default_factory=threading.Event, repr=False)
+    delivery_id: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         has_live = (BELT_PICTURES_DIR / self.ref / "live_annotated.jpg").exists()
@@ -177,6 +180,7 @@ class VideoJob:
             "counting_mode": self.counting_mode,
             "production_direction": self.production_direction,
             "status": self.status,
+            "stopping": self.stop_requested.is_set() and self.status in ("processing", "queued"),
             "current_frame": self.current_frame,
             "total_frames": self.total_frames,
             "progress_percent": round(self.progress_percent, 1),
@@ -326,7 +330,7 @@ class VideoDeliveryProcessor:
                             job_config=dict(item.get("job_config") or {}),
                         )
                         # If a job was left in "processing" state when server died/restarted, mark as error
-                        if job.status == "processing":
+                        if job.status in ("processing", "queued"):
                             job.status = "error"
                             job.error = "Interrupted by server restart"
                         self.jobs[job.job_id] = job
@@ -378,6 +382,21 @@ class VideoDeliveryProcessor:
                 except Exception:
                     pass
         return videos
+
+    def request_stop(self, job_id: str) -> dict:
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise ValueError("Video job not found. Refresh and try again.")
+            if job.status in ("queued", "processing"):
+                job.stop_requested.set()
+            return {"status": job.status, "job_id": job_id}
+
+    def active_videos(self):
+        with self._lock:
+            return [dict(job_id=j.job_id, ref=j.ref, percent=round(j.progress_percent, 1),
+                         stopping=j.stop_requested.is_set())
+                    for j in self.jobs.values() if j.status in ("queued", "processing")]
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -547,6 +566,8 @@ class VideoDeliveryProcessor:
         )
 
         with self._lock:
+            if any(j.ref == job.ref and j.status in ("queued", "processing") for j in self.jobs.values()):
+                raise ValueError("This delivery is already processing a video.")
             self.jobs[job_id] = job
             self._save_jobs()
 
@@ -608,6 +629,11 @@ class VideoDeliveryProcessor:
             else:
                 self._process_test_build(cap, job, video_fps)
 
+            if job.stop_requested.is_set():
+                job.status = "stopped"
+                job.finished_at = datetime.now().isoformat(timespec="seconds")
+                job.diagnostic_message = "Stopped by operator. Counts already recorded were saved."
+                return
             self._generate_stitched_sheet(job.ref)
             job.status = "completed"
             job.progress_percent = 100.0
@@ -628,18 +654,20 @@ class VideoDeliveryProcessor:
         finally:
             cap.release()
             self._save_jobs()
-            # Ensure delivery in sqlite is ended so it is never stuck as "Counting Active"
-            try:
-                from .item_groups import GroupStore
-                store = GroupStore(BELT_DB_PATH)
-                row = store.connection.execute(
-                    "SELECT id FROM deliveries WHERE ref = ? AND ended IS NULL", (job.ref,)
-                ).fetchone()
-                if row:
-                    store.end_delivery(row[0])
-                store.close()
-            except Exception as e:
-                log.warning(f"Could not end delivery for {job.ref}: {e}")
+            # An error may have skipped normal cleanup. Never close a camera's
+            # delivery just because it has the same display name as this video.
+            if job.status == "error" and job.delivery_id is not None:
+                self._close_failed_delivery(job.delivery_id)
+
+    @staticmethod
+    def _close_failed_delivery(delivery_id):
+        try:
+            from contextlib import closing
+            with closing(sqlite3.connect(BELT_DB_PATH)) as db, db:
+                db.execute("UPDATE deliveries SET ended=? WHERE id=? AND ended IS NULL",
+                           (datetime.now().isoformat(timespec="seconds"), delivery_id))
+        except sqlite3.Error:
+            log.exception("Could not close video delivery %s", delivery_id)
 
     # --------------------------------------------------------------------------
     # Unified Config-Driven AI Pipeline (Camera / Preset Execution)
@@ -673,7 +701,13 @@ class VideoDeliveryProcessor:
         roi_cfg = cfg["roi"]
 
         eff_method = (job.detection_method or det_cfg.get("detection_method") or "ai").strip().lower()
-        if eff_method == "motion":
+        printed = eff_method == "motion" and mod_cfg["model_id"] == "conveyor_printed_sacks"
+        if printed:
+            from .ai.printed_sacks import PrintedSackDetector
+            detector = PrintedSackDetector()
+            job.loaded_model = "printed_sacks"
+            job.model_id = mod_cfg["model_id"]
+        elif eff_method == "motion":
             from .ai.motion_detector import ConveyorMotionDetector
             detector = ConveyorMotionDetector(work_width=int(mod_cfg.get("input_size") or 420))
             job.loaded_model = "conveyor_motion_detector"
@@ -728,6 +762,7 @@ class VideoDeliveryProcessor:
         vl = VirtualLine(float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1]), margin_norm=0.025)
         counting_engine = DirectionalCountingEngine(
             line=vl,
+            settle_hits=4 if printed else 1,
             stationary_suppression_enabled=bool(trk_cfg.get("stationary_suppression_enabled", True)),
             min_displacement_norm=float(trk_cfg.get("min_displacement_norm", 0.03)),
             min_hits_before_crossing=int(cnt_cfg.get("min_hits_before_crossing", 2 if eff_cnt_mode == "roi_zone" else 3)),
@@ -741,6 +776,7 @@ class VideoDeliveryProcessor:
 
         store = GroupStore(BELT_DB_PATH)
         delivery_id, _ = store.start_delivery(job.ref, f"unified-{mod_cfg['model_id']}", None)
+        job.delivery_id = delivery_id
         picture_dir = BELT_PICTURES_DIR / job.ref
         picture_dir.mkdir(parents=True, exist_ok=True)
 
@@ -750,7 +786,9 @@ class VideoDeliveryProcessor:
         last_live_update = 0.0
         last_save = 0.0
         stride = max(1, int(mod_cfg.get("frame_stride", 1)))
-        if hasattr(tracker, "max_lost_frames") and "max_age_seconds" in trk_cfg:
+        if printed:
+            tracker.max_lost_frames = int(trk_cfg.get("max_lost_frames", 15))
+        elif hasattr(tracker, "max_lost_frames") and "max_age_seconds" in trk_cfg:
             eff_hz = max(1.0, float(video_fps) / float(stride))
             tracker.max_lost_frames = max(3, min(30, int(round(float(trk_cfg["max_age_seconds"]) * eff_hz))))
         cached_dets = []
@@ -767,7 +805,7 @@ class VideoDeliveryProcessor:
         job.class_masking_enabled = masking_on
 
         try:
-            while True:
+            while not job.stop_requested.is_set():
                 frame_t0 = time.time()
                 ok, frame = cap.read()
                 if not ok or frame is None:
@@ -861,7 +899,7 @@ class VideoDeliveryProcessor:
                         for evt in crossings:
                             evt_box = BoundingBox(*evt.box)
                             ex_cx, ex_cy = evt.center
-                            if any(
+                            if not printed and any(
                                 dir_c == evt.direction and (evt_box.iou(pb) >= 0.15 or math.hypot(ex_cx - pb.center[0], ex_cy - pb.center[1]) < 0.10)
                                 for _, dir_c, pb in recent_crossings
                             ):
@@ -875,7 +913,7 @@ class VideoDeliveryProcessor:
                             crop = frame[by1:by2, bx1:bx2] if (bx2 - bx1 >= 20 and by2 - by1 >= 20) else None
                             if crop is not None:
                                 crop_fname = f"crop_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
-                                cv2.imwrite(str(picture_dir / crop_fname), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                                media_store.imwrite(str(picture_dir / crop_fname), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
                             annotated_snap = frame.copy()
                             if roi_box:
@@ -886,7 +924,7 @@ class VideoDeliveryProcessor:
                             cv2.putText(annotated_snap, f"#{evt.track_id} {evt.class_name} | {evt.direction}", (bx1, max(by1 - 8, 16)),
                                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 200, 100), 2, cv2.LINE_AA)
                             snap_fname = f"snap_{evt.track_id}_{d_low}_{int(video_ts*1000)}.jpg"
-                            cv2.imwrite(str(picture_dir / snap_fname), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            media_store.imwrite(str(picture_dir / snap_fname), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
                             snap_rel = f"data/belt_items/{job.ref}/{snap_fname}"
 
                             fp = None
@@ -919,7 +957,7 @@ class VideoDeliveryProcessor:
                         # Retire counted tracks well downstream of the counting boundary so they cannot
                         # linger and swallow subsequent sacks on the conveyor.
                         for tr_obj in list(tracks):
-                            if getattr(tr_obj, "is_counted", False):
+                            if not printed and getattr(tr_obj, "is_counted", False):
                                 curr_dist = abs(vl.signed_distance(tr_obj.center[0], tr_obj.center[1]))
                                 ct_ts = float(getattr(tr_obj, "counted_timestamp", None) or video_ts)
                                 since_cnt = max(0.0, video_ts - ct_ts)
@@ -956,7 +994,7 @@ class VideoDeliveryProcessor:
                         scale = 960.0 / fw
                         ann = cv2.resize(ann, (960, int(fh * scale)), interpolation=cv2.INTER_AREA)
                     tmp_path = picture_dir / "live_annotated_tmp.jpg"
-                    cv2.imwrite(str(tmp_path), ann, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    media_store.imwrite(str(tmp_path), ann, [cv2.IMWRITE_JPEG_QUALITY, 80])
                     try:
                         tmp_path.replace(picture_dir / "live_annotated.jpg")
                     except Exception:
@@ -1010,6 +1048,7 @@ class VideoDeliveryProcessor:
         counting_line = CountingLine(p1, p2, band=0.08, flip=job.flip)
         store = GroupStore(BELT_DB_PATH)
         delivery_id, _ = store.start_delivery(job.ref, "video-live", None)
+        job.delivery_id = delivery_id
         picture_dir = BELT_PICTURES_DIR / job.ref
         picture_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1033,7 +1072,7 @@ class VideoDeliveryProcessor:
         frame_shape = None
         if learner is not None:
             log.info(f"Learning conveyor belt motion from opening frames for job {job.job_id}...")
-            while True:
+            while not job.stop_requested.is_set():
                 ok, lframe = cap.read()
                 if not ok or lframe is None:
                     learner.stop_learning()
@@ -1075,7 +1114,7 @@ class VideoDeliveryProcessor:
         last_save = 0.0
 
         try:
-            while True:
+            while not job.stop_requested.is_set():
                 frame_t0 = time.time()
                 ok, frame = cap.read()
                 if not ok or frame is None:
@@ -1119,7 +1158,7 @@ class VideoDeliveryProcessor:
 
                     live_path = picture_dir / "live_annotated.jpg"
                     tmp_path = picture_dir / "live_annotated_tmp.jpg"
-                    cv2.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    media_store.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
                     try:
                         tmp_path.replace(live_path)
                     except Exception:
@@ -1341,6 +1380,7 @@ class VideoDeliveryProcessor:
         # Create record in belt_items.db so Test Build results render in Deliveries!
         store = GroupStore(BELT_DB_PATH)
         delivery_id, _ = store.start_delivery(job.ref, "video-test", None)
+        job.delivery_id = delivery_id
         picture_dir = BELT_PICTURES_DIR / job.ref
         picture_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1355,7 +1395,7 @@ class VideoDeliveryProcessor:
         masking_on = True if job.class_masking_enabled is None else bool(job.class_masking_enabled)
 
         try:
-            while True:
+            while not job.stop_requested.is_set():
                 frame_t0 = time.time()
                 ok, frame = cap.read()
                 if not ok or frame is None:
@@ -1434,7 +1474,7 @@ class VideoDeliveryProcessor:
                             crop = frame[by1:by2, bx1:bx2]
                             crop_fname = f"crop_{tid}_{direction}_{int(video_ts*1000)}.jpg"
                             crop_out = picture_dir / crop_fname
-                            cv2.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            media_store.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
                             crop_rel_path = f"data/belt_items/{job.ref}/{crop_fname}"
 
                         # Save full annotated evidence photo with virtual counting line clearly drawn!
@@ -1452,7 +1492,7 @@ class VideoDeliveryProcessor:
 
                         snap_fname = f"snap_{tid}_{direction}_{int(video_ts*1000)}.jpg"
                         snap_out = picture_dir / snap_fname
-                        cv2.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                        media_store.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
                         snap_rel_path = f"data/belt_items/{job.ref}/{snap_fname}"
 
                         # Insert into belt_items.db items table (using snap_rel_path so UI shows the virtual line!)
@@ -1524,7 +1564,7 @@ class VideoDeliveryProcessor:
 
                     live_path = picture_dir / "live_annotated.jpg"
                     tmp_path = picture_dir / "live_annotated_tmp.jpg"
-                    cv2.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    media_store.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
                     try:
                         tmp_path.replace(live_path)
                     except Exception:
@@ -1612,6 +1652,7 @@ class VideoDeliveryProcessor:
         # Store setup
         store = GroupStore(BELT_DB_PATH)
         delivery_id, _ = store.start_delivery(job.ref, "video-roi", None)
+        job.delivery_id = delivery_id
         picture_dir = BELT_PICTURES_DIR / job.ref
         picture_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1658,7 +1699,7 @@ class VideoDeliveryProcessor:
         last_save = 0.0
 
         try:
-            while True:
+            while not job.stop_requested.is_set():
                 frame_t0 = time.time()
                 ok, frame = cap.read()
                 if not ok or frame is None:
@@ -1788,14 +1829,14 @@ class VideoDeliveryProcessor:
 
                             snap_fname = f"snap_{t.track_id}_in_{int(now*1000)}.jpg"
                             snap_out = picture_dir / snap_fname
-                            cv2.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                            media_store.imwrite(str(snap_out), annotated_snap, [cv2.IMWRITE_JPEG_QUALITY, 85])
                             snap_rel_path = f"data/belt_items/{job.ref}/{snap_fname}"
 
                             crop = frame[by1:by2, bx1:bx2]
                             if crop is not None and crop.size > 0:
                                 crop_fname = f"crop_{t.track_id}_in_{int(now*1000)}.jpg"
                                 crop_out = picture_dir / crop_fname
-                                cv2.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                                media_store.imwrite(str(crop_out), crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
                             fp = None
                             if look_model and crop is not None and crop.size > 0:
@@ -1883,7 +1924,7 @@ class VideoDeliveryProcessor:
 
                     live_path = picture_dir / "live_annotated.jpg"
                     tmp_path = picture_dir / "live_annotated_tmp.jpg"
-                    cv2.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                    media_store.imwrite(str(tmp_path), annotated_live, [cv2.IMWRITE_JPEG_QUALITY, 80])
                     try:
                         tmp_path.replace(live_path)
                     except Exception:
@@ -2003,10 +2044,10 @@ class VideoDeliveryProcessor:
         """Generate a visual contact grid sheet (delivery_report_grid.jpg) for the delivery."""
         try:
             deliv_dir = BELT_PICTURES_DIR / delivery_ref
-            if not deliv_dir.exists():
+            if not media_store.ACTIVE and not deliv_dir.exists():
                 return
 
-            crops = sorted(deliv_dir.glob("crop_*.jpg"))
+            crops = media_store.images(deliv_dir,"crop_*.jpg")
             if not crops:
                 return
 
@@ -2014,7 +2055,7 @@ class VideoDeliveryProcessor:
             thumbs = []
             target_sz = (160, 160)
             for c_path in crops[:48]:
-                im = cv2.imread(str(c_path))
+                im = media_store.imread(str(c_path))
                 if im is not None:
                     im_resized = cv2.resize(im, target_sz, interpolation=cv2.INTER_AREA)
                     # Add small border & track badge
@@ -2046,7 +2087,7 @@ class VideoDeliveryProcessor:
                 grid[y : y + target_sz[1], x : x + target_sz[0]] = th
 
             out_sheet = deliv_dir / "delivery_report_grid.jpg"
-            cv2.imwrite(str(out_sheet), grid, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            media_store.imwrite(str(out_sheet), grid, [cv2.IMWRITE_JPEG_QUALITY, 90])
             log.info(f"Generated stitched report sheet at {out_sheet}")
         except Exception as e:
             log.warning(f"Could not generate stitched sheet for {delivery_ref}: {e}")

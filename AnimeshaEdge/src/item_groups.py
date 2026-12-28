@@ -60,6 +60,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from . import evidence as media_store
 
 import cv2
 import numpy as np
@@ -724,7 +725,7 @@ def contact_sheet(store: GroupStore, counts: list[GroupCount], path: str | Path,
     for count in counts:
         tiles = []
         for picture in store.pictures(count.group.id, delivery_id, per_row):
-            image = cv2.imread(picture)
+            image = media_store.imread(picture)
             if image is None:
                 continue
             scale = height / image.shape[0]
@@ -741,7 +742,7 @@ def contact_sheet(store: GroupStore, counts: list[GroupCount], path: str | Path,
                        for r in rows])
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), sheet)
+    media_store.imwrite(str(path), sheet)
     return path
 
 
@@ -750,7 +751,7 @@ def counted_sheet(pictures: list[Path], path: str | Path, per_row: int = 8, heig
     """Every count's picture in order (the last `most`): the total, checkable by eye."""
     tiles = []
     for picture in list(dict.fromkeys(pictures))[-most:]:
-        image = cv2.imread(str(picture))
+        image = media_store.imread(str(picture))
         if image is None:
             continue
         scale = height / image.shape[0]
@@ -765,7 +766,7 @@ def counted_sheet(pictures: list[Path], path: str | Path, per_row: int = 8, heig
                        for r in rows])
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), sheet)
+    media_store.imwrite(str(path), sheet)
     return path
 
 
@@ -1226,7 +1227,7 @@ class ItemStage:
         image = None
         if self.picture_dir is not None:
             image = str(self.picture_dir / f"{uuid.uuid4().hex[:12]}.jpg")
-            cv2.imwrite(image, crop)
+            media_store.imwrite(image, crop)
         new = decision.group is None
         group = self.store.add_item(
             self.delivery_id, fp, decision, track_id=tid, direction=direction,
@@ -1283,7 +1284,7 @@ class ItemStage:
             cv2.putText(picture, label, (10, int(40 * size)), FONT, size, colour,
                         max(2, int(thickness * size * 1.5)), cv2.LINE_AA)
         path = self.picture_dir / name
-        cv2.imwrite(str(path), picture)
+        media_store.imwrite(str(path), picture)
         self.count_pictures.append(path)
 
     def draw(self, frame: np.ndarray) -> None:

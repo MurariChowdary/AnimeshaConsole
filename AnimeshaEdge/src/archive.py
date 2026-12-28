@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from . import evidence as media_store
 
 import cv2
 import numpy as np
@@ -106,7 +107,7 @@ class FaceArchive:
             return None
 
         path = directory / f"{next_index(directory):03d}.jpg"
-        cv2.imwrite(str(path), image)
+        media_store.imwrite(str(path), image)
         return str(path)
 
     def _file_unknown(self, image: np.ndarray, when: datetime, label: str) -> str | None:
@@ -116,9 +117,9 @@ class FaceArchive:
         stem = f"{when:%H%M%S}_{_safe_filename(label)}"
         path = directory / f"{stem}.jpg"
         suffix = 2  # two strangers in the same second would otherwise collide
-        while path.exists():
+        while media_store.exists(path):
             path = directory / f"{stem}-{suffix}.jpg"
             suffix += 1
 
-        cv2.imwrite(str(path), image)
+        media_store.imwrite(str(path), image)
         return str(path)

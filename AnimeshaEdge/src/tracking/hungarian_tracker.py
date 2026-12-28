@@ -121,6 +121,11 @@ class HungarianVelocityTracker(BaseTracker):
                 iou = max(pred_b.iou(det.box), track.box.iou(det.box))
                 dist_pred = ((pred_b.center[0] - det.box.center[0])**2 + (pred_b.center[1] - det.box.center[1])**2)**0.5
                 dist_raw = ((track.box.center[0] - det.box.center[0])**2 + (track.box.center[1] - det.box.center[1])**2)**0.5
+                # A following sack can overlap the departing one while its center
+                # jumps back towards the loader. Don't recycle a counted ID.
+                if (track.is_counted and det.metadata.get("printed_sack")
+                        and dist_raw > 0.09 and dist_pred > 0.09):
+                    continue
                 cap = float(getattr(self, "max_zero_iou_dist", 0.22))
                 # Bidirectional subjects (people turning around at a doorway) compare against
                 # both extrapolated and last raw position so velocity overshoot never breaks tracks.

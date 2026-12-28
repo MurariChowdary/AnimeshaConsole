@@ -313,6 +313,43 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
             "motion": {"mode": "off"},
         },
     ),
+    "conveyor_sacks_roi": _make_preset(
+        preset_id="conveyor_sacks_roi",
+        name="Conveyor Belt — Sacks & Bags (Industrial ROI)",
+        purpose="conveyor_counting",
+        description="For a fixed camera looking along the belt. Draw the ROI around the moving lane and set a crossing line. Counts bag classes only, without generic motion fallback.",
+        overrides={
+            "model": {
+                "model_id": "yolov8s_world_industrial",
+                "file_name": "yolov8s-worldv2_industrial.onnx",
+            },
+            "detection": {
+                "detection_method": "ai",
+                "class_masking_enabled": True,
+                "conveyor_alias_fallback": False,
+                # Printed sacks change labels as they turn. Keep the track across
+                # these labels, but never promote an unclassified moving patch.
+                "target_classes": [
+                    "sack", "jute bag", "woven bag", "burlap bag", "cement bag",
+                    "rice bag", "bag", "plastic bag", "paper gift bag",
+                ],
+                "exclude_people_from_counts": True,
+                "confidence_threshold": 0.12,
+                "min_object_area_pct": 4.0,
+                "max_object_height_pct": 75.0,
+                "min_aspect_ratio": 0.65,
+                "max_aspect_ratio": 4.2,
+                "containment_filter_enabled": True,
+            },
+            "roi": {"enabled": True, "bounds": [0.15, 0.12, 0.85, 0.88]},
+            "tracking": {
+                "class_aware": False, "high_threshold": 0.12, "low_threshold": 0.06,
+                "max_age_seconds": 0.5, "max_lost_frames": 4, "iou_gate": 0.35,
+                "min_displacement_norm": 0.075,
+            },
+            "counting": {"enabled": True, "mode": "line", "min_hits_before_crossing": 3, "min_side_dwell": 1},
+        },
+    ),
     "conveyor_motion_assisted": _make_preset(
         preset_id="conveyor_motion_assisted",
         name="Conveyor Belt — Motion Assisted (MOG2 + Lab + Flow)",
@@ -435,6 +472,27 @@ BUILTIN_PRESETS: Dict[str, Dict[str, Any]] = {
         },
     ),
 }
+
+
+# Separate opt-in preset so saved thresholds and previous presets stay unchanged.
+_pairs = copy.deepcopy(BUILTIN_PRESETS["conveyor_sacks_roi"])
+_pairs.update(preset_id="conveyor_sacks_pairs", name="Conveyor Belt — Closely Spaced Sacks",
+              description="Keep partially overlapping bag detections. Review possible stacks in Operations.")
+_pairs["config"]["preset_id"] = _pairs["preset_id"]
+_pairs["config"]["detection"].update(nms_iou_threshold=0.60, duplicate_iou_threshold=0.58,
+                                    containment_iou_threshold=0.83)
+BUILTIN_PRESETS[_pairs["preset_id"]] = _pairs
+
+_printed = copy.deepcopy(BUILTIN_PRESETS["conveyor_motion_assisted"])
+_printed.update(preset_id="conveyor_printed_sacks", name="Conveyor Belt — Printed Sacks (dark belt)",
+                description="For white or red/yellow printed sacks on a dark belt. Crop tightly to the lane and place the line away from loading hands. Excludes predominantly blue packaging. Test before use.")
+_printed_cfg = _printed["config"]
+_printed_cfg["preset_id"] = _printed["preset_id"]
+_printed_cfg["model"].update(model_id="conveyor_printed_sacks", file_name="printed_sacks", input_size=384)
+_printed_cfg["detection"].update(target_classes=["sack"], conveyor_alias_fallback=False)
+_printed_cfg["tracking"].update(min_displacement_norm=0.06, max_lost_frames=15, max_age_seconds=0.55)
+_printed_cfg["counting"].update(mode="line", min_hits_before_crossing=4)
+BUILTIN_PRESETS[_printed["preset_id"]] = _printed
 
 
 def deep_merge_ai_config(base: Dict[str, Any], patch: Dict[str, Any]) -> Dict[str, Any]:

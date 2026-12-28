@@ -66,6 +66,7 @@ class FrameStreamer:
         self._cond = threading.Condition()
         self._jpeg: bytes | None = None
         self._raw_jpeg: bytes | None = None
+        self._raw_until = 0.0
         self._quality = quality
         self._last_frame_time = 0.0
         # Far enough in the past that nothing encodes until someone asks.
@@ -139,6 +140,8 @@ class FrameStreamer:
         it is merely a moment from ready.
         """
         with self._cond:
+            if raw:
+                self._raw_until = time.monotonic() + 3.0
             target = self._raw_jpeg if raw else self._jpeg
             if target is None or (time.monotonic() - self._last_frame_time > 4.0):
                 self._cond.wait(timeout=2.0)
@@ -176,14 +179,13 @@ class FrameStreamer:
         if not ok:
             return
         raw_bytes = None
-        if raw is not None:
+        if raw is not None and time.monotonic() < self._raw_until:
             raw_ok, raw_buffer = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, self._quality])
             if raw_ok:
                 raw_bytes = raw_buffer.tobytes()
         with self._cond:
             self._jpeg = buffer.tobytes()
-            if raw_bytes is not None:
-                self._raw_jpeg = raw_bytes
+            self._raw_jpeg = raw_bytes
             self._last_frame_time = time.monotonic()
             self._cond.notify_all()
 

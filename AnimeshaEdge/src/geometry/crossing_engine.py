@@ -48,7 +48,9 @@ class DirectionalCountingEngine:
                  min_hits_before_crossing: int = 3,
                  in_direction_side: int = 1,  # Crossing from -1 to +1 is defined as "IN"
                  allow_reverse_recross: bool = False,
-                 recross_cooldown_sec: float = 1.5):
+                 recross_cooldown_sec: float = 1.5,
+                 settle_hits: int = 1):
+        self.settle_hits = settle_hits
         self.line = line
         self.stationary_suppression_enabled = stationary_suppression_enabled
         self.min_displacement_norm = min_displacement_norm
@@ -99,6 +101,13 @@ class DirectionalCountingEngine:
         new_crossings: List[CrossingEvent] = []
 
         for track in tracks:
+            if self.settle_hits > 1:
+                if track.hits < self.settle_hits or track.time_since_update:
+                    continue
+                # Ignore the unstable partial silhouette during loading.
+                if track.last_crossing_side in (None, 0):
+                    track.last_crossing_side = self.line.get_side(*track.center)
+                    continue
             # 1. Initialize origin side first so tracks idling on one side never stay side=None
             cx, cy = track.center
             curr_side = self.line.get_side(cx, cy)

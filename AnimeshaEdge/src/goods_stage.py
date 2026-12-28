@@ -34,6 +34,7 @@ import time
 import uuid
 from collections import deque
 from pathlib import Path
+from . import evidence as media_store
 
 import cv2
 import numpy as np
@@ -205,7 +206,7 @@ class GoodsStage:
         if self.evidence_dir is None or crop is None:
             return None
         path = self.evidence_dir / f"{kind}-{track_id}-{uuid.uuid4().hex[:8]}.jpg"
-        cv2.imwrite(str(path), crop)
+        media_store.imwrite(str(path), crop)
         return str(path)
 
     # -- display ------------------------------------------------------------

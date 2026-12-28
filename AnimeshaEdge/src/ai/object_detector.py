@@ -408,6 +408,8 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
             self.model_path = model_path
 
             # Detect fixed square input size directly from ONNX input tensor if defined
+            from .belt_inference import accelerator
+            self.belt_backend = accelerator(model_path)
             try:
                 inp_shape = self.session.get_inputs()[0].shape
                 if len(inp_shape) >= 4 and isinstance(inp_shape[2], int) and inp_shape[2] > 0:
@@ -444,6 +446,7 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
             return False
 
     def unload(self) -> None:
+        self.belt_backend = None
         self.session = None
 
     def is_loaded(self) -> bool:
@@ -491,15 +494,16 @@ class YOLOv8WorldObjectDetector(ObjectDetectorProvider):
         scale = min(self.input_size / crop_h, self.input_size / crop_w)
         resized_w, resized_h = int(crop_w * scale), int(crop_h * scale)
         resized = cv2.resize(crop, (resized_w, resized_h), interpolation=cv2.INTER_LINEAR)
-        padded = np.full((self.input_size, self.input_size, 3), 114.0, dtype=np.float32)
-        padded[:resized_h, :resized_w] = resized.astype(np.float32)
-        
-        # RGB normalisation [0, 1]
-        rgb = cv2.cvtColor(padded.astype(np.uint8), cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        blob = np.ascontiguousarray(rgb.transpose(2, 0, 1)[np.newaxis, ...])
+        # Keep the exact 640 input and top-left letterbox. Convert only the
+        # visible pixels, directly into the final contiguous RGB planes.
+        blob = np.full((1, 3, self.input_size, self.input_size), np.float32(114)/255, dtype=np.float32)
+        np.divide(resized[:, :, ::-1].transpose(2, 0, 1), np.float32(255),
+                  out=blob[0, :, :resized_h, :resized_w], dtype=np.float32)
 
         input_name = self.session.get_inputs()[0].name
-        outputs = self.session.run(None, {input_name: blob})[0]  # [1, 4 + num_classes, num_anchors]
+        backend = getattr(self, "belt_backend", None)
+        outputs = (backend.run(self.session, input_name, blob) if backend else
+                   self.session.run(None, {input_name: blob})[0])
         
         # Transpose to [num_anchors, 4 + num_classes]
         predictions = outputs[0].T

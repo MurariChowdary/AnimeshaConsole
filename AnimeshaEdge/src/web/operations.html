@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deliveries · Animesha</title>
+<style>
+*{box-sizing:border-box}body{background:#0a1120;color:#f5f8ff;font:16px/1.5 system-ui;margin:auto;padding:20px;max-width:1100px;color-scheme:dark}
+header,.bar,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{margin-bottom:24px}header strong{letter-spacing:2px;margin-right:auto}
+h1,h2,p{margin:0}h2{font-size:19px}h1{font-size:clamp(23px,4vw,32px)}
+section,form{background:#131e32;border:1px solid #263854;border-radius:18px;padding:20px;margin:16px 0}
+form{max-width:390px;margin:10vh auto}form input,form button{display:block;width:100%;margin-top:15px}
+button,select,input{padding:10px 14px;border-radius:10px;background:#1b2a43;border:1px solid #3e506b;font:inherit;color:inherit;max-width:100%}
+button,a,select{cursor:pointer}button:hover{border-color:#62cfff}button:disabled{opacity:.42;cursor:not-allowed}
+a{color:#8cd9ff}small,p,summary{color:#adc0db}.btn-start,form button{background:#4fe6bf;color:#072c2b;font-weight:740;border:none;padding:16px 26px;font-size:19px}
+.btn-finish{background:#ffc875;color:#362208;font-weight:740;border:none;padding:16px 26px;font-size:19px}#status,#error,#notice{color:#ffcb8a}#status.good{color:#54e8c2}
+.bar{justify-content:space-between}.stats{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:8px;margin:16px 0}
+.stats div{background:#0b1526;padding:14px;border-radius:12px;overflow-wrap:anywhere}.stats b{display:block;font-size:clamp(24px,3.6vw,42px);font-variant-numeric:tabular-nums}
+.stats div.c-net b{color:#54e8c2}.stats div.c-in b{color:#81cfff}.stats div.c-out b{color:#ffc875}.stats div.c-name b{color:#f5f8ff;font-size:clamp(17px,2.2vw,24px);line-height:1.3}.stats div.c-exp b{color:#c4b5fd}
+.hero{display:grid;grid-template-columns:1.6fr 1fr;gap:20px;align-items:center}
+img{width:100%;border-radius:12px;display:block}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:right;padding:11px 5px;border-bottom:1px solid #293951}th:first-child,td:first-child{text-align:left;overflow-wrap:anywhere}th{color:#adc0db;font-weight:500}
+[hidden]{display:none!important}#ref{overflow-wrap:anywhere}summary{cursor:pointer}#error{margin:10px 0}
+@media(max-width:760px){body{padding:12px;font-size:14px}.hero{grid-template-columns:1fr}section{padding:14px}.btn-start,.btn-finish{flex:1 1 180px}.stats div{padding:9px}img{max-height:210px;object-fit:contain}header{margin-bottom:14px}}
+#batches{overflow-x:auto}
+dialog{width:min(440px,94vw);border:1px solid #3e506b;border-radius:18px;background:#131e32;color:#f5f8ff;padding:0}
+dialog::backdrop{background:#040916bd}
+#startForm{margin:0;max-width:none;padding:24px;border:0}
+#startForm label{display:block;margin-top:16px}
+#startForm input{margin-top:6px}
+#startForm .bar{margin-top:22px;justify-content:flex-end}
+#startForm button{margin:0;width:auto;font-size:16px;padding:12px 18px}
+#startForm #cancelStart{background:transparent;color:#adc0db}
+</style>
+<header><strong>ANIMESHA</strong><a id="admin" href="/#/overview" hidden>Site console</a><button id="logout" hidden>Sign out</button></header>
+<form id="login" hidden><h2>Sign in to deliveries</h2><input id="user" placeholder="Username" autocomplete="username"><input id="pass" type="password" required placeholder="Password" autocomplete="current-password"><button>Sign in</button></form>
+<p id="error" role="alert"></p>
+<dialog id="renameDialog" aria-labelledby="renameTitle">
+ <form id="renameForm" style="margin:0">
+  <h2 id="renameTitle">Rename delivery</h2>
+  <p id="renameCamera"></p>
+  <label for="newName">Delivery name</label>
+  <input id="newName" autofocus required pattern=".*\S.*" maxlength="80" autocomplete="off">
+  <p id="renameError" role="alert" style="color:#ffcb8a"></p>
+  <button type="submit" id="saveName">Save name</button>
+  <button type="button" id="cancelRename" style="background:transparent;color:inherit">Cancel</button>
+ </form>
+</dialog>
+<main hidden id="app">
+<div class="bar"><h1>Conveyor deliveries</h1><select aria-label="Camera" id="cam"></select></div>
+<section class="hero"><div>
+<div class="bar"><h2 id="mode"></h2><span id="status"></span></div>
+<p id="ref"></p><div id="totals" class="stats"></div>
+<dialog id="startDialog" aria-labelledby="startTitle">
+ <form id="startForm">
+  <h2 id="startTitle">Start delivery</h2><p id="startCamera"></p>
+  <label for="delivName">Delivery name</label>
+  <input id="delivName" autofocus required pattern=".*\S.*" maxlength="80" placeholder="Truck 01 / PO-123" autocomplete="off">
+  <label for="delivExpected">Expected bags (optional)</label>
+  <input id="delivExpected" type="number" min="0" step="1" placeholder="100">
+  <div class="bar"><button id="cancelStart" type="button">Cancel</button><button type="submit">Start delivery</button></div>
+ </form>
+</dialog>
+<div id="actionRow" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap"><button id="startBtn" class="btn-start" type="button">Start delivery</button><button id="finishBtn" class="btn-finish" type="button">Stop delivery</button></div>
+<div id="activeVideos"></div><p id="notice" role="status"></p>
+</div><img id="preview" hidden alt="Live conveyor"></section>
+<div class="bar"><h2>History</h2><nav><select id="period" aria-label="Report period"><option value="day">Day</option><option value="week">Week to date</option><option value="month">Month to date</option></select><input aria-label="Report date" type="date" id="date"><button id="today">Today</button><a id="csv">Export CSV</a></nav></div>
+<section><h2>Daily totals</h2><p>Includes all deliveries and bags counted between deliveries. Net = IN − OUT.</p><div id="days"></div></section>
+<section><h2 id="history"></h2><p>Full delivery totals, including any crossings after midnight.</p><div id="batches"></div></section>
+<details><summary>Recent camera alerts</summary><div id="alerts"></div></details>
+<section id="lanBox" hidden style="padding:14px 20px;margin-top:16px">
+  <div class="bar" style="gap:10px">
+    <div><strong>Open from another laptop (same Wi-Fi):</strong> <code id="lanUrl" style="color:#8cd9ff;margin-left:6px"></code></div>
+    <button type="button" id="lanCopy" style="padding:6px 12px;font-size:14px">Copy URL</button>
+  </div>
+  <p style="font-size:13px;margin-top:6px">Run <b>ALLOW_LAN_WIFI.bat</b> as administrator on the host laptop once if another laptop cannot reach this URL.</p>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id), local=location.pathname.startsWith('/operations'), base=local?'/operations':''
+let data=null,busy=false,serial=0,authenticated=false,clock
+$('admin').hidden=!local
+$('user').hidden=local
+const query=()=>new URLSearchParams({slot:$('cam').value,date:$('date').dataset.pinned?$('date').value:'',period:$('period').value})
+function table(id,heading,rows){
+ const t=document.createElement('table')
+ for(const [i,row] of [heading,...rows].entries()){
+  const tr=t.insertRow()
+  for(const v of row){let cell=document.createElement(i?'td':'th');if(v instanceof Node)cell.append(v);else cell.textContent=v;tr.append(cell)}
+ }
+ $(id).replaceChildren(rows.length?t:'No deliveries for this date.')
+}
+function render(d){
+ data=d
+ $('app').hidden=false
+ $('login').hidden=true
+ $('logout').hidden=local&&!authenticated
+ const can=d.role!=='viewer'
+ $('activeVideos').replaceChildren(...(can ? d.videos || [] : []).map(job=>{
+  const row=document.createElement('p'), btn=document.createElement('button')
+  btn.type='button'
+  btn.className='btn-finish'
+  btn.disabled=busy||job.stopping
+  btn.textContent=job.stopping?'Stopping…':'Stop video processing'
+  btn.onclick=async()=>{
+   if(busy||!confirm('Stop processing “'+job.ref+'”? Counts so far will be saved.'))return
+   busy=true;serial++;btn.disabled=true
+   try{
+    await post(base+'/stop-video',{job_id:job.job_id})
+    $('notice').textContent='Stop requested for '+job.ref+'. Counts so far are kept.'
+   }catch(err){$('notice').textContent=err.message}
+   finally{busy=false;refresh()}
+  }
+  row.append('Video · '+job.ref+' · '+job.percent+'% ',btn)
+  return row
+ }))
+ const camEntries=Object.entries(d.cameras)
+ const camKey=JSON.stringify({c:d.cameras,setup:local&&can})
+ if(camKey!==$('cam').dataset.list){
+  const opts=[]
+  if(!camEntries.length)opts.push(new Option('Select conveyor camera…',''))
+  for(const [k,v] of camEntries)opts.push(new Option(v||k,k))
+  if(local&&can)opts.push(new Option('+ Set up conveyor camera…','__setup__'))
+  $('cam').replaceChildren(...opts)
+  $('cam').dataset.list=camKey
+ }
+ $('cam').value=d.slot||''
+ $('cam').hidden=!camEntries.length&&!(local&&can)
+ if($('startDialog').open && (!can||d.named||$('startDialog').dataset.slot!==d.slot)) $('startDialog').close()
+ $('cam').disabled=busy
+ $('actionRow').hidden=!can
+ $('startBtn').disabled=busy||d.named||!d.slot
+ $('finishBtn').disabled=busy||!d.named
+ $('finishBtn').title=d.named?'Finish current delivery and save totals':'Start a delivery first'
+ $('mode').textContent=d.named?'Delivery running · '+(d.cameras[d.slot]||d.slot):'Today’s total'
+ $('ref').textContent=d.named?(d.current+(d.expected!=null?' · Expected: '+d.expected+' bags':'')):d.slot?'Daily counting · '+d.today:'Select or set up a conveyor camera to start.'
+ $('status').className=d.online&&d.counting?'good':''
+ $('status').textContent=!d.slot?'No camera selected':!d.running?'Camera stopped':!d.online?'Waiting for video':(d.named&&!d.counting)?'Switching delivery…':'● Counting'
+ const run=d.deliveries.find(x=>x.ref===d.current)
+ const [a,b]=d.named?[run?.received||0,run?.returned||0]:d.today_counts
+ const tiles=d.named
+  ?[['c-name','Delivery name',d.current],['c-net','Net bags',a-b],['c-in','IN',a],['c-out','OUT',b],['c-exp','Expected',d.expected!=null?d.expected:'—']]
+  :[['c-net','Net bags',a-b],['c-in','IN',a],['c-out','OUT',b]]
+ $('totals').style.gridTemplateColumns=d.named?'repeat(auto-fit,minmax(120px,1fr))':'1.4fr 1fr 1fr'
+ $('totals').innerHTML=tiles.map(([cls,s,v])=>'<div class="'+cls+'">'+s+'<b>'+String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</b></div>').join('')
+ if(d.online){
+  $('preview').onload=()=>$('preview').hidden=false
+  $('preview').onerror=()=>$('preview').hidden=true
+  $('preview').src=base+'/photo?slot='+encodeURIComponent(d.slot)+'&t='+Date.now()
+ }else $('preview').hidden=true
+ if(!$('date').dataset.pinned)$('date').value=d.today
+ $('csv').hidden=!can
+ $('csv').href=base+'/export?'+query()
+ table('days',['Date','IN','OUT','Net'],d.rows.map(([day,i,o])=>[day,i,o,i-o]))
+ $('history').textContent='Deliveries · '+$('date').value
+ const rows=d.deliveries.filter(x=>!x.daily&&x.started.slice(0,10)<=$('date').value&&(x.ended||d.today).slice(0,10)>=$('date').value)
+ table('batches',['Delivery Name','Expected Bags','IN','OUT','Net',...(can?['Action']:[])],rows.map(x=>{
+  const row=[x.ref+(x.ref===d.current?' · Active':''),x.expected??'—',x.received,x.returned,x.net]
+  if(can){
+   const btn=document.createElement('button')
+   btn.type='button';btn.textContent='Rename';btn.style.cssText='font-size:14px;padding:6px 10px'
+   btn.setAttribute('aria-label','Rename '+x.ref)
+   btn.onclick=()=>openRename(d,x)
+   row.push(btn)
+  }
+  return row
+ }))
+ $('alerts').textContent=d.alerts.map(x=>x.time+' '+x.reason).join(' · ')||'No recent alerts'
+ const lanList=d.lan_urls||[]
+ if(lanList.length){
+  $('lanBox').hidden=false
+  $('lanUrl').textContent=lanList[0]
+ }else{$('lanBox').hidden=true}
+}
+async function refresh(){
+ clearTimeout(clock)
+ if(busy)return
+ const n=++serial
+ try{
+  const r=await fetch(base+'/summary?'+query(),{cache:'no-store',signal:AbortSignal.timeout(8000)})
+  if(n!==serial)return
+  if(r.status===401){$('renameDialog').close();$('startDialog').close();$('login').hidden=false;$('app').hidden=$('logout').hidden=true;return}
+  if(!r.ok)throw Error()
+  const d=await r.json()
+  if(n!==serial)return
+  $('error').textContent=''
+  render(d)
+ }catch{
+  if(n!==serial)return
+  $('error').textContent='Connection interrupted. Totals may be out of date. Retrying…'
+  $('startBtn').disabled=$('finishBtn').disabled=$('preview').hidden=true
+  $('startDialog').close()
+  $('status').textContent='Disconnected'
+ }
+ if(n===serial)clock=setTimeout(refresh,2500)
+}
+async function post(path,payload={}){
+ const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Operations':'1'},body:JSON.stringify(payload),signal:AbortSignal.timeout(20000)})
+ if(!r.ok){
+  if(r.status===409){const text=await r.text();throw Error(text.startsWith('{')?JSON.parse(text).error:text)}
+  throw Error(r.status===401?'Please check your sign-in details.':'Request failed. Check the connection and retry.')
+ }
+ return r
+}
+let renameTarget
+function openRename(d,x){
+ if(busy)return
+ renameTarget={slot:d.slot,id:x.id,ref:x.ref}
+ $('renameCamera').textContent=d.cameras[d.slot]||d.slot
+ $('renameError').textContent=''
+ $('newName').value=x.ref
+ $('renameDialog').showModal()
+ $('newName').select()
+}
+$('cancelRename').onclick=()=>$('renameDialog').close()
+$('renameDialog').oncancel=e=>{if(busy)e.preventDefault()}
+$('renameForm').onsubmit=async e=>{
+ e.preventDefault()
+ if(busy||!renameTarget)return
+ busy=true;serial++;$('saveName').disabled=$('cancelRename').disabled=true
+ try{
+  const response=await post(base+'/rename',{...renameTarget,name:$('newName').value.trim()})
+  const result=await response.json()
+  $('notice').textContent='Renamed to '+result.ref
+  $('renameDialog').close()
+ }catch(e){$('renameError').textContent=e.message}
+ finally{busy=false;$('saveName').disabled=$('cancelRename').disabled=false;refresh()}
+}
+$('login').onsubmit=async e=>{
+ e.preventDefault()
+ try{
+  const r=await post(local?'/api/auth/login':'/login',{user:$('user').value,password:$('pass').value})
+  if(local&&(await r.json()).ok===false)throw Error('Check the console password.')
+  authenticated=true
+  refresh()
+ }catch(e){$('error').textContent=e.message}
+ finally{$('pass').value=''}
+}
+$('logout').onclick=async()=>{try{await post(local?'/api/auth/logout':'/logout');location.reload()}catch(e){$('error').textContent=e.message}}
+async function runDeliveryAction(isFinish){
+ if(!data||busy)return
+ if(isFinish&&!data.named)return
+ if(!isFinish&&data.named)return
+ if(!data.slot){$('notice').textContent='Select or set up a conveyor camera from the top dropdown first.';$('cam').focus();return}
+ busy=true;serial++;$('startBtn').disabled=$('finishBtn').disabled=$('cam').disabled=true
+ const body=isFinish
+  ? {slot:data.slot,ref:data.current}
+  : {slot:data.slot,name:$('delivName').value.trim(),expected_bags:$('delivExpected').value.trim()}
+ $('notice').textContent='Saving…'
+ try{
+  const r=await post(base+(isFinish?'/finish':'/begin'),body)
+  const result=await r.json()
+  if(!isFinish){$('delivName').value='';$('delivExpected').value=''}
+  $('notice').textContent=(isFinish?'Finished ':'Started ')+result.ref
+  delete $('date').dataset.pinned
+ }catch(e){$('notice').textContent=e.message}
+ finally{busy=false;$('cam').disabled=false;refresh()}
+}
+$('startBtn').onclick=()=>{
+ if(!data?.slot||data.named||busy)return
+ $('startCamera').textContent=data.cameras[data.slot]||data.slot
+ $('startDialog').dataset.slot=data.slot
+ $('startDialog').showModal()
+}
+$('cancelStart').onclick=()=>$('startDialog').close()
+$('startDialog').onclose=()=>$('startForm').reset()
+$('startForm').onsubmit=e=>{
+ e.preventDefault()
+ if($('startBtn').disabled||data.slot!==$('startDialog').dataset.slot)return
+ runDeliveryAction(false)
+ $('startDialog').close()
+}
+$('finishBtn').onclick=()=>runDeliveryAction(true)
+$('cam').onchange=()=>{
+ if($('cam').value==='__setup__'){
+  $('cam').value=(data&&data.slot)||''
+  location.href='/#/cameras?add=1'
+  return
+ }
+ $('notice').textContent='';$('startBtn').disabled=$('finishBtn').disabled=true;refresh()
+}
+$('lanCopy').onclick=()=>{const u=$('lanUrl').textContent;if(u&&navigator.clipboard){navigator.clipboard.writeText(u);$('lanCopy').textContent='Copied';setTimeout(()=>$('lanCopy').textContent='Copy URL',1500)}}
+$('today').onclick=()=>{delete $('date').dataset.pinned;refresh()}
+$('date').onchange=()=>{$('date').dataset.pinned=$('date').value;refresh()}
+$('period').onchange=refresh
+refresh()
+</script></html>

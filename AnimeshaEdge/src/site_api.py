@@ -53,6 +53,7 @@ from collections import deque
 from datetime import date, datetime, timedelta
 import logging
 from pathlib import Path
+from . import evidence as media_store
 
 log = logging.getLogger("animesha.site_api")
 
@@ -491,10 +492,8 @@ def _index_camera_snapshots(data_dir: Path | None, camera_id: str) -> list[tuple
         search_roots.append((proj_snap, f"data/snapshots/{camera_id}"))
     seen_names: set[str] = set()
     for folder, rel_prefix in search_roots:
-        if not folder.is_dir():
-            continue
-        for f in folder.iterdir():
-            if not f.is_file() or f.name in seen_names:
+        for f in media_store.images(folder,"cross_*"):
+            if f.name in seen_names:
                 continue
             m = _SNAP_RE.match(f.name)
             if not m:
@@ -1202,16 +1201,37 @@ def item_groups(belt_db: Path, days: int = 30) -> list[dict]:
         connection.close()
 
 
-def recent_items(belt_db: Path, limit: int = 60) -> list[dict]:
+def recent_items(
+    belt_db: Path,
+    limit: int = 60,
+    day: str | None = None,
+    camera: str | None = None,
+) -> list[dict]:
     connection = _belt(belt_db)
     if connection is None:
         return []
     try:
+        where: list[str] = []
+        params: list[object] = []
+        day_clean = (day or "").strip()[:10]
+        if day_clean and day_clean.lower() != "all":
+            where.append("substr(i.ts, 1, 10) = ?")
+            params.append(day_clean)
+        cam_clean = (camera or "").strip()
+        if cam_clean and cam_clean.lower() != "all":
+            where.append("i.camera_id = ?")
+            params.append(cam_clean)
+        where_sql = ("WHERE " + " AND ".join(where) + " ") if where else ""
         rows = connection.execute(
-            "SELECT i.id, i.ts, i.direction, i.camera_id, i.image, i.provisional, i.counted_by, "
+            "SELECT i.id, i.ts, i.track_id, i.direction, i.camera_id, i.camera_id AS camera, "
+            "       i.image, i.provisional, i.counted_by, "
             "       g.id AS group_id, COALESCE(g.name, 'Type ' || g.id) AS label, d.ref "
             "FROM items i JOIN item_groups g ON g.id = i.group_id "
-            "JOIN deliveries d ON d.id = i.delivery_id ORDER BY i.id DESC LIMIT ?", (limit,)).fetchall()
+            "JOIN deliveries d ON d.id = i.delivery_id "
+            f"{where_sql}"
+            "ORDER BY i.ts DESC, i.id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
         return [dict(r) for r in rows]
     finally:
         connection.close()
@@ -1446,7 +1466,7 @@ def delivery_details(belt_db: Path, delivery_id: int | None = None, ref: str | N
             f"test_screenshots/conveyor_delivery/{d_ref}/delivery_report_grid.jpg",
             "test_screenshots/conveyor_delivery/TEST_CONVEYOR_1/delivery_report_grid.jpg"
         ]:
-            if (belt_db.parent.parent / cand).exists() or Path(cand).exists():
+            if media_store.exists(belt_db.parent.parent / cand) or media_store.exists(cand):
                 sheet_path = cand
                 break
 
@@ -1531,12 +1551,13 @@ def resolve_media(raw: str, data_dir: Path | None = None) -> tuple[Path, str] | 
     """
     if not raw:
         return None
-    candidate = Path(raw)
+    normalized = media_store.key(raw) if media_store.ACTIVE else None
+    candidate = Path(normalized or raw)
     candidate = (candidate if candidate.is_absolute() else PROJECT / candidate).resolve()
     roots = [(PROJECT / root).resolve() for root in MEDIA_ROOTS]
     if data_dir is not None:
         roots += [(data_dir / sub).resolve() for sub in ("belt_items", "faces", "probe", "snapshots")]
-    if not any(candidate.is_relative_to(root) for root in roots) or not candidate.is_file():
+    if not any(candidate.is_relative_to(root) for root in roots) or not media_store.exists(candidate):
         return None
     content_type = MEDIA_TYPES.get(candidate.suffix.lower())
     return (candidate, content_type) if content_type else None
@@ -2178,7 +2199,21 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
     elif route == "/api/items/groups":
         handler._json({"groups": item_groups(runner.belt_db, days=int(one("days", "30") or 30))})
     elif route == "/api/items/recent":
-        handler._json({"items": recent_items(runner.belt_db, limit=int(one("limit", "60") or 60))})
+        day_param = one("day")
+        cam_param = one("camera")
+        rows = recent_items(
+            runner.belt_db,
+            limit=int(one("limit", "60") or 60),
+            day=day_param,
+            camera=cam_param,
+        )
+        in_cnt = sum(1 for r in rows if (r.get("direction") or "").lower() == "in")
+        out_cnt = sum(1 for r in rows if (r.get("direction") or "").lower() == "out")
+        handler._json({
+            "items": rows,
+            "day": (day_param or "all").strip(),
+            "summary": {"total": len(rows), "in": in_cnt, "out": out_cnt},
+        })
     elif route == "/api/items/report":
         end = one("to") or date.today().isoformat()
         start = one("from") or (date.fromisoformat(end) - timedelta(days=6)).isoformat()
@@ -2370,7 +2405,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
         import cv2
         img = None
         if kind == "screenshots":
-            img = cv2.imread(str(target))
+            img = media_store.imread(str(target))
         else:
             cap = cv2.VideoCapture(str(target))
             if cap.isOpened():
@@ -2713,7 +2748,7 @@ def handle_get(handler, route: str, one, state: dict) -> bool:
             media_bytes = None
             for _attempt in range(5):
                 try:
-                    media_bytes = resolved[0].read_bytes()
+                    media_bytes = media_store.read(resolved[0])
                     break
                 except (PermissionError, OSError):
                     time.sleep(0.015)
@@ -2887,10 +2922,10 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
                 if raw_p.startswith("/media?path="):
                     raw_p = raw_p[len("/media?path="):]
                 fpath = Path(raw_p)
-                if not fpath.is_file() and runner.events_db:
+                if not media_store.exists(fpath) and runner.events_db:
                     fpath = runner.events_db.parent / raw_p
-                if fpath.is_file():
-                    crop = cv2.imread(str(fpath))
+                if media_store.exists(fpath):
+                    crop = media_store.imread(str(fpath))
             if crop is None or crop.size == 0:
                 continue
 
@@ -2905,7 +2940,7 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
 
             file_name = f"{uuid.uuid4().hex[:12]}.jpg"
             img_path = pos_dir / file_name
-            cv2.imwrite(str(img_path), crop)
+            media_store.imwrite(str(img_path), crop)
 
             area = float(crop.shape[0] * crop.shape[1])
             fp = fingerprint(crop, area, model)
@@ -2940,16 +2975,22 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
         if expected:
             from .item_groups import parse_expected
             parse_expected(expected)  # raises ValueError with the reason if malformed
-        import sqlite3
-        try:
-            with sqlite3.connect(runner.belt_db) as conn:
-                if ref:
-                    conn.execute("UPDATE deliveries SET ended = ? WHERE (camera_id = ? OR camera_id = ?) AND ended IS NULL AND ref != ?",
-                                 (datetime.now().isoformat(timespec="seconds"), slot, (config.camera(slot).s2t_camera_id if config.camera(slot) else slot), ref))
-                    conn.commit()
-        except Exception:
-            pass
-        config.save_settings({f"belt.{slot}.delivery": ref, f"belt.{slot}.expected": expected})
+        from .operations import delivery_lock
+        with delivery_lock:
+            active = config.setting(f"belt.{slot}.delivery")
+            if ref and active and ref != active:
+                handler._fail("Finish this camera's running delivery before starting another.", 409)
+                return True
+            import sqlite3
+            try:
+                with sqlite3.connect(runner.belt_db) as conn:
+                    if ref:
+                        conn.execute("UPDATE deliveries SET ended = ? WHERE (camera_id = ? OR camera_id = ?) AND ended IS NULL AND ref != ?",
+                                     (datetime.now().isoformat(timespec="seconds"), slot, (config.camera(slot).s2t_camera_id if config.camera(slot) else slot), ref))
+                        conn.commit()
+            except Exception:
+                pass
+            config.save_settings({f"belt.{slot}.delivery": ref, f"belt.{slot}.expected": expected})
         camera = config.camera(slot)
         if camera:
             _restart_if_running(runner, camera, activity, f"now counting into {ref or 'the daily delivery'}")
@@ -2957,23 +2998,29 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
     elif route == "/api/items/delivery/stop":
         slot = payload.get("slot", "")
         ref = (payload.get("ref") or "").strip()
-        import sqlite3
-        try:
-            with sqlite3.connect(runner.belt_db) as conn:
-                if ref:
-                    conn.execute("UPDATE deliveries SET ended = ? WHERE ref = ? AND ended IS NULL",
-                                 (datetime.now().isoformat(timespec="seconds"), ref))
-                else:
-                    conn.execute("UPDATE deliveries SET ended = ? WHERE (camera_id = ? OR camera_id = ?) AND ended IS NULL",
-                                 (datetime.now().isoformat(timespec="seconds"), slot, (config.camera(slot).s2t_camera_id if config.camera(slot) else slot)))
-                conn.commit()
-        except Exception:
-            pass
-        if slot:
-            config.save_settings({f"belt.{slot}.delivery": "", f"belt.{slot}.expected": "", f"belt.{slot}.session": ""})
-            camera = config.camera(slot)
-            if camera:
-                _restart_if_running(runner, camera, activity, "delivery stopped, returning to default counting")
+        from .operations import delivery_lock
+        with delivery_lock:
+            active = config.setting(f"belt.{slot}.delivery") if slot else ""
+            if active and ref and ref != active:
+                handler._fail("Delivery changed. Refresh before finishing.", 409)
+                return True
+            import sqlite3
+            try:
+                with sqlite3.connect(runner.belt_db) as conn:
+                    if ref:
+                        conn.execute("UPDATE deliveries SET ended = ? WHERE ref = ? AND camera_id = ? AND ended IS NULL",
+                                     (datetime.now().isoformat(timespec="seconds"), ref, slot))
+                    else:
+                        conn.execute("UPDATE deliveries SET ended = ? WHERE (camera_id = ? OR camera_id = ?) AND ended IS NULL",
+                                     (datetime.now().isoformat(timespec="seconds"), slot, (config.camera(slot).s2t_camera_id if config.camera(slot) else slot)))
+                    conn.commit()
+            except Exception:
+                pass
+            if slot:
+                config.save_settings({f"belt.{slot}.delivery": "", f"belt.{slot}.expected": "", f"belt.{slot}.session": ""})
+        camera = config.camera(slot) if slot else None
+        if camera:
+            _restart_if_running(runner, camera, activity, "delivery stopped, returning to default counting")
         handler._json({"ok": True})
     elif route == "/api/items/delivery/delete":
         refs = [str(r).strip() for r in (payload.get("refs") or []) if str(r).strip()]
@@ -3058,11 +3105,7 @@ def handle_post(handler, route: str, payload: dict, state: dict) -> bool:
             log.exception(f"Error deleting delivery: {err}")
             handler._fail(str(err), 500)
     elif route == "/api/deliveries/process_video":
-        import importlib
-        from . import video_delivery_processor
-        importlib.reload(video_delivery_processor)
-        video_delivery_processor.VideoDeliveryProcessor._instance = None
-        VideoDeliveryProcessor = video_delivery_processor.VideoDeliveryProcessor
+        from .video_delivery_processor import VideoDeliveryProcessor
         video_path = payload.get("video_path")
         ref = payload.get("ref")
         build = payload.get("build", "live")
@@ -3577,6 +3620,29 @@ def _fetch_worker_counts(port: int | None, timeout: float = 0.8) -> dict | None:
     return None
 
 
+def local_lan_ips() -> list[str]:
+    """Return active non-loopback local IPv4 addresses for LAN sharing."""
+    import socket
+    ips: list[str] = []
+    for target in ("192.168.1.1", "10.0.0.1", "172.16.0.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((target, 80))
+                ip = sock.getsockname()[0]
+                if ip and not ip.startswith("127.") and ip not in ips:
+                    ips.append(ip)
+        except OSError:
+            pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips
+
+
 def overview(state: dict) -> dict:
     """Today at a glance -- the Overview page in one call."""
     config: ConfigStore = state["config"]
@@ -3597,6 +3663,9 @@ def overview(state: dict) -> dict:
     queued = _rows(events, lock, "SELECT COUNT(*) FROM crossings WHERE event_uuid IS NOT NULL "
                                  "AND sync_status IS NULL")
     last_sync = _rows(events, lock, "SELECT MAX(synced_at) FROM crossings")
+    bind_host = str(state.get("bind_host") or "127.0.0.1")
+    bind_port = int(state.get("bind_port") or 8817)
+    ips = local_lan_ips()
     return {
         "site": config.setting("site.name"),
         "today": {"in": today["in"], "out": today["out"], "inside": max(0, today["in"] - today["out"]),
@@ -3611,6 +3680,14 @@ def overview(state: dict) -> dict:
                  "last": last_sync[0][0] if last_sync else None},
         "activity": state["activity"].recent(8),
         "password_set": bool(config.setting("console.password")),
+        "lan": {
+            "bind_host": bind_host,
+            "port": bind_port,
+            "enabled": bind_host in ("0.0.0.0", "::"),
+            "ips": ips,
+            "console_urls": [f"http://{ip}:{bind_port}/#/overview" for ip in ips],
+            "operations_urls": [f"http://{ip}:{bind_port}/operations" for ip in ips],
+        },
     }
 
 
@@ -3747,10 +3824,10 @@ def _testnow_build_timeline(session_dir: Path, tiles: list) -> str | None:
             padded.append(np.zeros_like(tiles[0]))
         grid = np.vstack([np.hstack(padded[r * cols : (r + 1) * cols]) for r in range(rows_n)])
         out_path = session_dir / "timeline.jpg"
-        cv2.imwrite(str(out_path), grid, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        media_store.imwrite(str(out_path), grid, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
         latest = session_dir.parent / "latest_timeline.jpg"
         try:
-            latest.write_bytes(out_path.read_bytes())
+            media_store.put(latest, media_store.read(out_path))
         except Exception:
             pass
         return f"/media?path=data/snapshots/testnow/{session_dir.name}/timeline.jpg"
@@ -3809,7 +3886,7 @@ def _testnow_worker(data_dir: Path, session_id: str, camera: str, stream_port: i
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{stream_port}/shot.jpg", timeout=2.5) as r:
                     ann_bytes = r.read()
-                (session_dir / f"sec_{sec:02d}_annotated.jpg").write_bytes(ann_bytes)
+                media_store.put(session_dir / f"sec_{sec:02d}_annotated.jpg", ann_bytes)
                 ann_img = cv2.imdecode(np.frombuffer(ann_bytes, np.uint8), cv2.IMREAD_COLOR)
             except Exception:
                 pass
@@ -3817,7 +3894,7 @@ def _testnow_worker(data_dir: Path, session_id: str, camera: str, stream_port: i
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{stream_port}/raw.jpg", timeout=2.5) as r:
                     raw_bytes = r.read()
-                (session_dir / f"sec_{sec:02d}_raw.jpg").write_bytes(raw_bytes)
+                media_store.put(session_dir / f"sec_{sec:02d}_raw.jpg", raw_bytes)
             except Exception:
                 pass
 
@@ -3945,7 +4022,7 @@ def _testnow_status_unlocked(data_dir: Path) -> dict:
     active = bool(_TESTNOW_STATE.get("active"))
     elapsed = int(max(0, time.time() - (_TESTNOW_STATE.get("started_at") or 0))) if active else 0
     timeline_url = _TESTNOW_STATE.get("timeline_url")
-    if not timeline_url and (data_dir / "snapshots" / "testnow" / "latest_timeline.jpg").is_file():
+    if not timeline_url and media_store.exists(data_dir / "snapshots" / "testnow" / "latest_timeline.jpg"):
         timeline_url = "/media?path=data/snapshots/testnow/latest_timeline.jpg"
     return {
         "ok": True,
@@ -3989,9 +4066,6 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
     if not clean_name.lower().endswith((".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v")):
         clean_name += ".mp4"
 
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    target_path = UPLOADS_DIR / clean_name
-
     content_length = int(handler.headers.get("Content-Length") or 0)
     if content_length <= 0:
         handler._fail("No video content received (Content-Length is 0)", 400)
@@ -4001,15 +4075,24 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
     remaining = content_length
     chunk_size = 64 * 1024
     try:
-        with open(target_path, "wb") as f:
+        from tempfile import NamedTemporaryFile
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        target_path = UPLOADS_DIR / clean_name
+        with NamedTemporaryFile(dir=UPLOADS_DIR, suffix=".part", delete=False) as f:
+            partial = Path(f.name)
             while remaining > 0:
                 n = min(chunk_size, remaining)
                 chunk = handler.rfile.read(n)
                 if not chunk:
-                    break
+                    raise ValueError("Video upload interrupted. Select the file and try again.")
                 f.write(chunk)
                 remaining -= len(chunk)
 
+        # Keep the previous clip intact when a camera reuses a filename.
+        import uuid
+        if target_path.exists():
+            target_path = target_path.with_name(f"{target_path.stem}_{uuid.uuid4().hex[:8]}{target_path.suffix}")
+        partial.rename(target_path)
         log.info(f"Uploaded video saved: {target_path} ({content_length} bytes)")
 
         # Direct Benchmark Lab Video Upload & Catalog Registration
@@ -4075,7 +4158,7 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
 
         ai_config = None
         if cam_slot:
-            c_obj = config.camera(cam_slot)
+            c_obj = state["config"].camera(cam_slot)
             if c_obj and c_obj.ai_config:
                 ai_config = c_obj.ai_config
                 preset_id = preset_id or c_obj.preset_id
@@ -4115,6 +4198,9 @@ def handle_video_upload(handler, route: str, state: dict) -> None:
     except Exception as e:
         log.exception(f"Video upload failed: {e}")
         handler._fail(f"Video upload failed: {e}", 500)
+    finally:
+        if 'partial' in locals():
+            partial.unlink(missing_ok=True)
 
 
 
