@@ -28,6 +28,8 @@ MODELS = {
     # (src/reid.py). Only needed for `count --reid`; 102 MB, the largest file
     # here by some way.
     "person_reid_youtu_2021nov.onnx": f"{BASE}/person_reid_youtureid/person_reid_youtu_2021nov.onnx",
+    # FER+ facial expression classifier (ONNX Model Zoo, MIT) -- lightweight ~5-15ms CPU head.
+    "emotion-ferplus-8.onnx": "https://github.com/onnx/models/raw/main/validated/vision/body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx",
 }
 
 # Reading printed text off belt items (src/item_text.py). Optional, so a plain

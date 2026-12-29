@@ -66,7 +66,9 @@ class FrameStreamer:
         self._cond = threading.Condition()
         self._jpeg: bytes | None = None
         self._raw_jpeg: bytes | None = None
+        self._raw_until = 0.0
         self._quality = quality
+        self._last_frame_time = 0.0
         # Far enough in the past that nothing encodes until someone asks.
         self._last_request = 0.0
         streamer = self
@@ -98,6 +100,14 @@ class FrameStreamer:
         self.host, self.port = host, port
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
+    def clear(self) -> None:
+        """Clear cached frames when camera feed is lost or disconnected."""
+        with self._cond:
+            self._jpeg = None
+            self._raw_jpeg = None
+            self._last_frame_time = 0.0
+            self._cond.notify_all()
+
     def _serve_mjpeg(self, handler: BaseHTTPRequestHandler) -> None:
         handler.send_response(200)
         handler.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY}")
@@ -106,7 +116,10 @@ class FrameStreamer:
         try:
             while True:
                 with self._cond:
-                    self._cond.wait(timeout=5.0)
+                    notified = self._cond.wait(timeout=2.0)
+                    # Reject frames older than 4.0s (camera disconnected or offline)
+                    if not notified or (time.monotonic() - self._last_frame_time > 4.0):
+                        continue
                     jpeg = self._jpeg
                 if jpeg is None:
                     continue
@@ -127,12 +140,17 @@ class FrameStreamer:
         it is merely a moment from ready.
         """
         with self._cond:
+            if raw:
+                self._raw_until = time.monotonic() + 3.0
             target = self._raw_jpeg if raw else self._jpeg
-            if target is None:
-                self._cond.wait(timeout=3.0)
-            target = self._raw_jpeg if (raw and self._raw_jpeg is not None) else self._jpeg
+            if target is None or (time.monotonic() - self._last_frame_time > 4.0):
+                self._cond.wait(timeout=2.0)
+            if time.monotonic() - self._last_frame_time > 4.0:
+                target = None
+            else:
+                target = self._raw_jpeg if (raw and self._raw_jpeg is not None) else self._jpeg
         if target is None:
-            handler.send_error(503, "no frame yet")
+            handler.send_error(503, "no frame yet (camera disconnected or offline)")
             return
         handler.send_response(200)
         handler.send_header("Content-Type", "image/jpeg")
@@ -161,14 +179,14 @@ class FrameStreamer:
         if not ok:
             return
         raw_bytes = None
-        if raw is not None:
+        if raw is not None and time.monotonic() < self._raw_until:
             raw_ok, raw_buffer = cv2.imencode(".jpg", raw, [cv2.IMWRITE_JPEG_QUALITY, self._quality])
             if raw_ok:
                 raw_bytes = raw_buffer.tobytes()
         with self._cond:
             self._jpeg = buffer.tobytes()
-            if raw_bytes is not None:
-                self._raw_jpeg = raw_bytes
+            self._raw_jpeg = raw_bytes
+            self._last_frame_time = time.monotonic()
             self._cond.notify_all()
 
     def close(self) -> None:

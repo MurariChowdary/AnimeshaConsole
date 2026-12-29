@@ -22,6 +22,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from . import evidence as media_store
 from urllib.parse import parse_qs, urlparse
 
 from .attendance import report as attendance_report
@@ -54,9 +55,9 @@ def resolve_image(raw_path: str) -> tuple[Path, str] | None:
     """
     if not raw_path:
         return None
-    candidate = (PROJECT / raw_path).resolve()
+    candidate = (PROJECT / ((media_store.key(raw_path) if media_store.ACTIVE else None) or raw_path)).resolve()
     allowed = [(PROJECT / "known_faces").resolve(), (PROJECT / "data" / "faces").resolve()]
-    if not any(candidate.is_relative_to(root) for root in allowed) or not candidate.is_file():
+    if not any(candidate.is_relative_to(root) for root in allowed) or not media_store.exists(candidate):
         return None
     suffix = candidate.suffix.lower()
     if suffix not in IMAGE_SUFFIXES:
@@ -496,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(b"forbidden", "text/plain", 403)
             return
         path, content_type = resolved
-        self._send(path.read_bytes(), content_type)
+        self._send(media_store.read(path), content_type)
 
 
 def _lan_ip() -> str | None:

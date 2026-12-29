@@ -448,6 +448,8 @@ def main(argv: list[str] | None = None, preset: str = "run") -> int:
         return 1
 
     try:
+        from .config_store import build_camera_recovery_hooks
+        hooks = build_camera_recovery_hooks(args.camera, config_db=args.config_db) if getattr(args, "camera", None) else None
         capture = ResilientCapture(
             args.source,
             max_attempts=args.reconnect_attempts,
@@ -455,12 +457,16 @@ def main(argv: list[str] | None = None, preset: str = "run") -> int:
             max_delay_seconds=args.reconnect_max_delay,
             rtsp_transport=args.rtsp_transport,
             tls_verify=args.tls_verify,
+            source_resolver=hooks["source_resolver"] if hooks else None,
+            on_reconnect=hooks["on_reconnect"] if hooks else None,
+            on_failure=hooks["on_failure"] if hooks else None,
+            allow_initial_offline=bool(hooks),
         )
     except CameraError as error:
         print(error, file=sys.stderr)
         return 1
 
-    print(f"\nSource: {mask_credentials(args.source)}  ({describe(capture.raw)})")
+    print(f"\nSource: {mask_credentials(args.source)}  ({describe(capture.raw) if capture.raw else 'offline — waiting for recovery'})")
     print(f"Camera id: {camera_id}")
     print(f"Jobs:   {', '.join(plan.jobs())}")
     if counting is not None:
@@ -554,7 +560,8 @@ def main(argv: list[str] | None = None, preset: str = "run") -> int:
                 snapshots = Path("data/snapshots")
                 snapshots.mkdir(parents=True, exist_ok=True)
                 path = snapshots / f"{datetime.now():%Y%m%d-%H%M%S}.jpg"
-                cv2.imwrite(str(path), frame)
+                from . import evidence
+                evidence.imwrite(str(path), frame)
                 print(f"  snapshot -> {path}")
             if key == ord("r") and faces is not None:
                 faces.reload_gallery()

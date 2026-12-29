@@ -82,6 +82,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value   TEXT NOT NULL,
     updated TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_presets (
+    preset_id   TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    purpose     TEXT NOT NULL,
+    description TEXT,
+    is_builtin  INTEGER NOT NULL DEFAULT 0,
+    config_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
 """
 
 # Keys the UI knows how to render, with their defaults. Anything not in here is
@@ -188,7 +198,11 @@ def parse_line(value) -> dict | None:
         raise ValueError("line points are fractions of the frame, each between 0 and 1")
     if p1 == p2:
         raise ValueError("a line needs two different points")
-    return {"p1": p1, "p2": p2, "flip": bool(value.get("flip", False))}
+    out = {"p1": p1, "p2": p2, "flip": bool(value.get("flip", False))}
+    mode = value.get("mode")
+    if mode in ("roi", "line"):
+        out["mode"] = mode
+    return out
 
 
 def _hhmm(text: str) -> str:
@@ -287,6 +301,13 @@ class Camera:
     line: dict | None = None
     # When the console keeps this camera running; see SCHEDULE_MODES.
     schedule: dict = field(default_factory=lambda: dict(DEFAULT_SCHEDULE))
+    # Per-camera unified AI configuration & runtime tracking
+    purpose: str | None = None
+    preset_id: str | None = None
+    ai_config: dict | None = None
+    last_working_ai_config: dict | None = None
+    ai_runtime_state: dict | None = None
+    connection_state: dict | None = None
 
     def source(self, subtype: int = MAIN_SUBTYPE, host: str | None = None) -> str | None:
         """The RTSP URL the capture service would open, or None if incomplete.
@@ -339,6 +360,13 @@ class Camera:
             "counting_line": self.counting_line or "vertical",
             "line": self.line,
             "schedule": self.schedule or dict(DEFAULT_SCHEDULE),
+            "purpose": self.purpose or "",
+            "preset_id": self.preset_id or "",
+            "ai_config": self.ai_config,
+            "last_working_ai_config": self.last_working_ai_config,
+            "ai_runtime_state": self.ai_runtime_state,
+            "connection_state": self.connection_state,
+            "connection_mode": "fixed" if (self.host and self.host.strip()) else "mac_auto",
         }
 
 
@@ -347,6 +375,7 @@ class ConfigStore:
 
     def __init__(self, path: str | Path = DEFAULT_PATH) -> None:
         path = Path(path)
+        self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
         # check_same_thread=False because ThreadingHTTPServer answers requests
         # on whichever thread is free; the lock below is what actually makes
@@ -385,6 +414,57 @@ class ConfigStore:
             self.connection.execute("ALTER TABLE cameras ADD COLUMN line TEXT")
         if "schedule" not in columns:
             self.connection.execute("ALTER TABLE cameras ADD COLUMN schedule TEXT")
+        if "purpose" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN purpose TEXT")
+        if "preset_id" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN preset_id TEXT")
+        if "ai_config_json" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN ai_config_json TEXT")
+        if "last_working_ai_config_json" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN last_working_ai_config_json TEXT")
+        if "ai_runtime_state_json" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN ai_runtime_state_json TEXT")
+        if "connection_state_json" not in columns:
+            self.connection.execute("ALTER TABLE cameras ADD COLUMN connection_state_json TEXT")
+        try:
+            from .discovery_manager import DISCOVERY_SCHEMA
+            self.connection.executescript(DISCOVERY_SCHEMA)
+        except Exception:
+            pass
+        self._seed_and_backfill_ai_configs()
+
+    def _seed_and_backfill_ai_configs(self) -> None:
+        """Seed built-in presets and migrate legacy camera rows without altering connections or lines."""
+        try:
+            from .camera_ai_config import BUILTIN_PRESETS, default_config_for_legacy_role
+        except Exception:
+            return
+
+        now = datetime.now().isoformat(timespec="seconds")
+        for pid, p in BUILTIN_PRESETS.items():
+            self.connection.execute(
+                "INSERT INTO ai_presets (preset_id, name, purpose, description, is_builtin, config_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 1, ?, ?, ?) "
+                "ON CONFLICT(preset_id) DO UPDATE SET "
+                "  name=excluded.name, purpose=excluded.purpose, description=excluded.description, "
+                "  is_builtin=1, config_json=excluded.config_json, updated_at=excluded.updated_at",
+                (pid, p["name"], p["purpose"], p["description"], json.dumps(p["config"]), now, now),
+            )
+
+        rows = self.connection.execute(
+            "SELECT slot, role, line, purpose, preset_id, ai_config_json FROM cameras"
+        ).fetchall()
+        for row in rows:
+            if row["ai_config_json"]:
+                continue
+            line_obj = _json_or_none(row["line"])
+            purpose, preset_id, cfg = default_config_for_legacy_role(row["role"], line=line_obj)
+            self.connection.execute(
+                "UPDATE cameras SET purpose = COALESCE(purpose, ?), "
+                "  preset_id = COALESCE(preset_id, ?), "
+                "  ai_config_json = ? WHERE slot = ?",
+                (purpose, preset_id, json.dumps(cfg), row["slot"]),
+            )
 
     # -- cameras ----------------------------------------------------------
 
@@ -457,14 +537,30 @@ class ConfigStore:
             counting_line=counting_line,
             line=parse_line(field("line", None)),
             schedule=parse_schedule(field("schedule", None)),
+            purpose=field("purpose", None),
+            preset_id=field("preset_id", None),
+            ai_config=field("ai_config", None),
+            last_working_ai_config=field("last_working_ai_config", None),
+            ai_runtime_state=field("ai_runtime_state", None),
+            connection_state=field("connection_state", None),
         )
+        if not camera.ai_config:
+            try:
+                from .camera_ai_config import default_config_for_legacy_role
+                p_def, pid_def, cfg_def = default_config_for_legacy_role(camera.role, line=camera.line)
+                camera.purpose = camera.purpose or p_def
+                camera.preset_id = camera.preset_id or pid_def
+                camera.ai_config = cfg_def
+            except Exception:
+                pass
         now = datetime.now().isoformat(timespec="seconds")
         with self._lock:
             self.connection.execute(
                 "INSERT INTO cameras (slot, label, role, scheme, mac, host, port, username, "
                 "                     secret, path, body_reid, s2t_camera_id, enabled, "
-                "                     counting_line, line, schedule, created) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "                     counting_line, line, schedule, purpose, preset_id, "
+                "                     ai_config_json, last_working_ai_config_json, ai_runtime_state_json, connection_state_json, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(slot) DO UPDATE SET "
                 "  label=excluded.label, role=excluded.role, scheme=excluded.scheme, "
                 "  mac=excluded.mac, host=excluded.host, port=excluded.port, "
@@ -472,12 +568,21 @@ class ConfigStore:
                 "  path=excluded.path, body_reid=excluded.body_reid, "
                 "  s2t_camera_id=excluded.s2t_camera_id, enabled=excluded.enabled, "
                 "  counting_line=excluded.counting_line, line=excluded.line, "
-                "  schedule=excluded.schedule",
+                "  schedule=excluded.schedule, purpose=excluded.purpose, preset_id=excluded.preset_id, "
+                "  ai_config_json=excluded.ai_config_json, "
+                "  last_working_ai_config_json=excluded.last_working_ai_config_json, "
+                "  ai_runtime_state_json=excluded.ai_runtime_state_json, "
+                "  connection_state_json=excluded.connection_state_json",
                 (camera.slot, camera.label, camera.role, camera.scheme, camera.mac,
                  camera.host, camera.port, camera.username, camera.secret, camera.path,
                  int(camera.body_reid), camera.s2t_camera_id, int(camera.enabled),
                  camera.counting_line, json.dumps(camera.line) if camera.line else None,
-                 json.dumps(camera.schedule), now),
+                 json.dumps(camera.schedule), camera.purpose, camera.preset_id,
+                 json.dumps(camera.ai_config) if camera.ai_config else None,
+                 json.dumps(camera.last_working_ai_config) if camera.last_working_ai_config else None,
+                 json.dumps(camera.ai_runtime_state) if camera.ai_runtime_state else None,
+                 json.dumps(camera.connection_state) if camera.connection_state else None,
+                 now),
             )
             # A rename is an insert under the new slot, so the old row has to go
             # or the customer ends up with two cameras where they edited one.
@@ -485,6 +590,156 @@ class ConfigStore:
                 self.connection.execute("DELETE FROM cameras WHERE slot = ?", (target,))
             self.connection.commit()
         return camera
+
+    # -- per-camera AI config & presets -----------------------------------
+
+    def save_camera_ai_config(
+        self,
+        slot: str,
+        ai_config: dict,
+        preset_id: str | None = None,
+        purpose: str | None = None,
+        sync_legacy_role: bool = True,
+        line: dict | None = None,
+    ) -> Camera:
+        existing = self.camera(slot)
+        if existing is None:
+            raise ValueError(f"Camera {slot!r} does not exist")
+        eff_purpose = purpose or ai_config.get("purpose") or existing.purpose or "general_detection"
+        eff_preset = preset_id if preset_id is not None else (ai_config.get("preset_id") or existing.preset_id or "custom")
+        payload: dict = {
+            "purpose": eff_purpose,
+            "preset_id": eff_preset,
+            "ai_config": ai_config,
+        }
+        if existing.last_working_ai_config is None and existing.ai_config and existing.ai_config != ai_config:
+            payload["last_working_ai_config"] = existing.ai_config
+        if sync_legacy_role:
+            from .camera_ai_config import purpose_to_legacy_role
+            payload["role"] = purpose_to_legacy_role(eff_purpose, ai_config)
+        if line is not None:
+            payload["line"] = line
+        return self.save_camera(payload, slot=slot)
+
+    def record_ai_runtime_state(
+        self, slot: str, runtime_state: dict, mark_as_working: bool = False
+    ) -> None:
+        cam = self.camera(slot)
+        if cam is None:
+            return
+        with self._lock:
+            if mark_as_working and cam.ai_config:
+                self.connection.execute(
+                    "UPDATE cameras SET ai_runtime_state_json = ?, last_working_ai_config_json = ? WHERE slot = ?",
+                    (json.dumps(runtime_state), json.dumps(cam.ai_config), slot),
+                )
+            else:
+                self.connection.execute(
+                    "UPDATE cameras SET ai_runtime_state_json = ? WHERE slot = ?",
+                    (json.dumps(runtime_state), slot),
+                )
+            self.connection.commit()
+
+    def record_connection_state(self, slot: str, patch: dict) -> dict | None:
+        """Merge runtime connection/recovery status into cameras.connection_state_json without touching Fixed IP or credentials."""
+        cam = self.camera(slot)
+        if cam is None:
+            return None
+        state = dict(cam.connection_state or {})
+        state.update(patch or {})
+        state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            self.connection.execute(
+                "UPDATE cameras SET connection_state_json = ? WHERE slot = ?",
+                (json.dumps(state), slot),
+            )
+            self.connection.commit()
+        return state
+
+    def restore_last_working_ai_config(self, slot: str) -> Camera:
+        cam = self.camera(slot)
+        if cam is None:
+            raise ValueError(f"Camera {slot!r} does not exist")
+        if not cam.last_working_ai_config:
+            raise ValueError(f"Camera {slot!r} has no saved last-working AI configuration to restore.")
+        return self.save_camera_ai_config(slot, cam.last_working_ai_config)
+
+    def copy_camera_ai_config(
+        self, from_slot: str, to_slot: str, include_geometry: bool = False
+    ) -> Camera:
+        src = self.camera(from_slot)
+        dst = self.camera(to_slot)
+        if src is None:
+            raise ValueError(f"Source camera {from_slot!r} not found")
+        if dst is None:
+            raise ValueError(f"Destination camera {to_slot!r} not found")
+        if not src.ai_config:
+            raise ValueError(f"Source camera {from_slot!r} has no AI configuration to copy")
+        copied = json.loads(json.dumps(src.ai_config))
+        if not include_geometry and dst.ai_config and "roi" in dst.ai_config:
+            copied["roi"] = dst.ai_config["roi"]
+        return self.save_camera_ai_config(
+            to_slot,
+            copied,
+            preset_id=src.preset_id,
+            purpose=src.purpose,
+            line=src.line if include_geometry else None,
+        )
+
+    def list_ai_presets(self) -> list[dict]:
+        with self._lock:
+            rows = self.connection.execute(
+                "SELECT preset_id, name, purpose, description, is_builtin, config_json, created_at, updated_at "
+                "FROM ai_presets ORDER BY is_builtin DESC, name ASC"
+            ).fetchall()
+        out = []
+        for r in rows:
+            out.append({
+                "preset_id": r["preset_id"],
+                "name": r["name"],
+                "purpose": r["purpose"],
+                "description": r["description"] or "",
+                "is_builtin": bool(r["is_builtin"]),
+                "config": _json_or_none(r["config_json"]) or {},
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            })
+        return out
+
+    def save_ai_preset(
+        self, preset_id: str, name: str, purpose: str, config_dict: dict, description: str = ""
+    ) -> dict:
+        pid = (preset_id or "").strip().lower().replace(" ", "_")
+        if not pid:
+            raise ValueError("Preset ID is required")
+        now = datetime.now().isoformat(timespec="seconds")
+        with self._lock:
+            existing = self.connection.execute(
+                "SELECT is_builtin FROM ai_presets WHERE preset_id = ?", (pid,)
+            ).fetchone()
+            if existing and existing["is_builtin"]:
+                raise ValueError(f"Built-in preset {pid!r} cannot be overwritten. Save with a new custom name.")
+            self.connection.execute(
+                "INSERT INTO ai_presets (preset_id, name, purpose, description, is_builtin, config_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?, ?) "
+                "ON CONFLICT(preset_id) DO UPDATE SET "
+                "  name=excluded.name, purpose=excluded.purpose, description=excluded.description, "
+                "  config_json=excluded.config_json, updated_at=excluded.updated_at",
+                (pid, name.strip(), purpose, description, json.dumps(config_dict), now, now),
+            )
+            self.connection.commit()
+        return {"preset_id": pid, "name": name.strip(), "purpose": purpose, "description": description, "is_builtin": False, "config": config_dict}
+
+    def delete_ai_preset(self, preset_id: str) -> bool:
+        with self._lock:
+            row = self.connection.execute(
+                "SELECT is_builtin FROM ai_presets WHERE preset_id = ?", (preset_id,)
+            ).fetchone()
+            if row and row["is_builtin"]:
+                raise ValueError("Built-in presets cannot be deleted.")
+            cur = self.connection.execute("DELETE FROM ai_presets WHERE preset_id = ? AND is_builtin = 0", (preset_id,))
+            self.connection.commit()
+        return cur.rowcount > 0
 
     def delete_camera(self, slot: str) -> bool:
         with self._lock:
@@ -583,27 +838,95 @@ def _cached_arp(force: bool = False) -> dict[str, str]:
         return table
 
 
-def resolve_host(camera: Camera, scan: bool = False) -> str | None:
-    """Where this camera is right now: its fixed address, or its MAC looked up.
+def resolve_host(
+    camera: Camera,
+    scan: bool = False,
+    force_refresh: bool = False,
+    manual_rediscover: bool = False,
+    config_db: str | Path | None = DEFAULT_PATH,
+) -> str | None:
+    """Resolve current verified IP for this camera: Fixed IP first, else centralised DiscoveryManager MAC lookup."""
+    from .discovery_manager import get_discovery_manager
 
-    A fixed address wins when one is set, because a customer who typed an IP
-    means it. Otherwise this is the same ARP lookup `lib_camera_source.sh` and
-    `camera_config.locate()` do, and for the same reason: DHCP moves the
-    camera, the MAC does not.
+    mgr = get_discovery_manager()
+    prev_ip = (camera.connection_state or {}).get("resolved_ip") if camera.connection_state else None
+    res = mgr.resolve_camera(
+        slot=camera.slot,
+        mac=camera.mac,
+        fixed_host=camera.host,
+        previous_ip=prev_ip,
+        scan=scan,
+        force_refresh=force_refresh,
+        manual_rediscover=manual_rediscover,
+        db_path=config_db,
+        expected_serial=camera.onvif_serial,
+    )
+    return res.ip
 
-    `scan` sweeps the subnet to populate the ARP cache on a miss. It takes
-    seconds, so it belongs behind an explicit button rather than in the path of
-    every page load -- see camera_config's module docstring.
-    """
-    if camera.host:
-        return camera.host
-    if not camera.mac:
-        return None
-    ip = _cached_arp().get(camera.mac)
-    if ip is None and scan:
-        sweep_subnet()
-        ip = _cached_arp(force=True).get(camera.mac)
-    return ip
+
+def resolve_camera_connection(
+    slot: str,
+    path: str | Path = DEFAULT_PATH,
+    subtype: int = MAIN_SUBTYPE,
+    scan: bool = True,
+    force_refresh: bool = False,
+    manual_rediscover: bool = False,
+    previous_ip: str | None = None,
+) -> tuple[str | None, Camera | None, dict]:
+    """Resolve verified RTSP/RTSPS URL and record safe runtime connection state in `config.db`."""
+    from .discovery_manager import get_discovery_manager
+
+    store = ConfigStore(path)
+    try:
+        camera = store.camera(slot)
+        if camera is None:
+            return None, None, {"status": "Offline", "error": f"Camera {slot!r} not found"}
+        prev_ip = previous_ip or (camera.connection_state or {}).get("resolved_ip")
+        mgr = get_discovery_manager()
+        res = mgr.resolve_camera(
+            slot=camera.slot,
+            mac=camera.mac,
+            fixed_host=camera.host,
+            previous_ip=prev_ip,
+            scan=scan,
+            force_refresh=force_refresh,
+            manual_rediscover=manual_rediscover,
+            db_path=path,
+            expected_serial=camera.onvif_serial,
+        )
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        patch: dict = {
+            "mode": res.mode,
+            "source": res.source,
+            "verified": res.verified,
+            "status": res.status if res.ip else res.status,
+            "resolved_ip": res.ip or prev_ip or "",
+            "last_discovery_at": now_iso,
+        }
+        if res.ip and prev_ip and res.ip != prev_ip:
+            patch["previous_ip"] = prev_ip
+            patch["last_ip_change_at"] = now_iso
+        if res.error:
+            patch["last_error"] = res.error
+        elif res.verified:
+            patch["last_error"] = ""
+        store.record_connection_state(slot, patch)
+        refreshed_cam = store.camera(slot) or camera
+        url = refreshed_cam.source(subtype, host=res.ip) if res.ip else None
+        return url, refreshed_cam, {
+            "ip": res.ip,
+            "mac": res.mac,
+            "mode": res.mode,
+            "source": res.source,
+            "verified": res.verified,
+            "status": res.status,
+            "changed": res.changed,
+            "previous_ip": prev_ip,
+            "error": res.error,
+            "sweep_executed": res.sweep_executed,
+        }
+    finally:
+        store.close()
 
 
 def _camera_from_row(row: sqlite3.Row) -> Camera:
@@ -629,6 +952,18 @@ def _camera_from_row(row: sqlite3.Row) -> Camera:
         line=_json_or_none(row["line"] if "line" in row.keys() else None),
         schedule=_json_or_none(row["schedule"] if "schedule" in row.keys() else None)
         or dict(DEFAULT_SCHEDULE),
+        purpose=row["purpose"] if "purpose" in row.keys() else None,
+        preset_id=row["preset_id"] if "preset_id" in row.keys() else None,
+        ai_config=_json_or_none(row["ai_config_json"] if "ai_config_json" in row.keys() else None),
+        last_working_ai_config=_json_or_none(
+            row["last_working_ai_config_json"] if "last_working_ai_config_json" in row.keys() else None
+        ),
+        ai_runtime_state=_json_or_none(
+            row["ai_runtime_state_json"] if "ai_runtime_state_json" in row.keys() else None
+        ),
+        connection_state=_json_or_none(
+            row["connection_state_json"] if "connection_state_json" in row.keys() else None
+        ),
     )
 
 
@@ -669,7 +1004,7 @@ def source_for(
         if camera is None:
             known = ", ".join(c.slot for c in store.cameras()) or "none configured"
             raise SystemExit(f"No camera {slot!r} in {path}. Configured: {known}")
-        host = resolve_host(camera, scan=scan)
+        host = resolve_host(camera, scan=scan, config_db=path)
         if host is None:
             raise SystemExit(
                 f"Camera {slot!r} has MAC {camera.mac} but it is not on this "
@@ -681,3 +1016,106 @@ def source_for(
         return url, camera
     finally:
         store.close()
+
+
+def build_camera_recovery_hooks(
+    slot: str,
+    config_db: str | Path = DEFAULT_PATH,
+    subtype: int = MAIN_SUBTYPE,
+    on_tracker_reset: object = None,
+    log_logger: object = None,
+) -> dict:
+    """Build reusable source_resolver, on_reconnect, and on_failure callbacks for ResilientCapture."""
+    import logging
+    _log = log_logger or logging.getLogger("animesha.recovery")
+    state = {"last_status": None, "last_ip": None}
+
+    def source_resolver(force_refresh: bool, previous_ip: str | None):
+        prev = previous_ip or state.get("last_ip")
+        if force_refresh:
+            _log.info(f"[{slot}] Network discovery initiated (previous IP: {prev or 'none'})")
+        url, cam, info = resolve_camera_connection(
+            slot,
+            path=config_db,
+            subtype=subtype,
+            scan=True,
+            force_refresh=force_refresh,
+            previous_ip=prev,
+        )
+        if cam is None:
+            return None, {"status": "Offline", "error": f"Camera {slot!r} removed from config"}
+        cur_ip = info.get("ip")
+        if info.get("changed") and cur_ip:
+            _log.warning(f"[{slot}] Camera IP changed from {info.get('previous_ip')} to {cur_ip} (MAC {info.get('mac')})")
+        elif cur_ip and info.get("source") in ("ws_discovery", "sweep"):
+            _log.info(f"[{slot}] Camera MAC {info.get('mac')} resolved to {cur_ip} via {info.get('source')}")
+        elif not cur_ip and info.get("status") == "Identity Mismatch":
+            _log.error(f"[{slot}] Camera identity validation failed: {info.get('error')}")
+        if cur_ip:
+            state["last_ip"] = cur_ip
+        return url, info
+
+    def on_failure(info: dict) -> None:
+        status_txt = info.get("status") or "Offline"
+        err_txt = info.get("error") or ""
+        attempts = int(info.get("attempt") or 0)
+        if state["last_status"] != status_txt:
+            state["last_status"] = status_txt
+            if status_txt == "Authentication Failed":
+                _log.error(f"[{slot}] Authentication failed: {err_txt}")
+            elif status_txt == "Identity Mismatch":
+                _log.error(f"[{slot}] Camera identity validation failed: {err_txt}")
+            elif status_txt == "Discovering":
+                _log.info(f"[{slot}] Discovering camera on network (attempt {attempts})")
+            elif status_txt == "Reconnecting":
+                _log.warning(f"[{slot}] Camera disconnected; reconnection attempted (attempt {attempts})")
+            else:
+                _log.warning(f"[{slot}] Camera unavailable ({status_txt}): {err_txt}")
+        store = ConfigStore(config_db)
+        try:
+            store.record_connection_state(slot, {
+                "status": status_txt,
+                "last_error": err_txt,
+                "reconnect_attempts": attempts,
+                "resolved_ip": info.get("ip") or state.get("last_ip") or "",
+            })
+        finally:
+            store.close()
+
+    def on_reconnect(info: dict) -> None:
+        new_ip = info.get("ip") or ""
+        prev_ip = info.get("previous_ip") or ""
+        downtime = info.get("downtime_s", 0.0)
+        state["last_status"] = "Connected"
+        if new_ip:
+            state["last_ip"] = new_ip
+        if info.get("changed") and new_ip:
+            _log.info(f"[{slot}] Camera IP changed from {prev_ip} to {new_ip}")
+        _log.info(f"[{slot}] Reconnection successful at {new_ip or 'source'} (downtime {downtime}s); resetting transient tracker state & resuming AI processing")
+        if callable(on_tracker_reset):
+            try:
+                on_tracker_reset()
+            except Exception as exc:
+                _log.warning(f"[{slot}] Tracker state reset notice: {exc}")
+        now_iso = datetime.now().isoformat(timespec="seconds")
+        store = ConfigStore(config_db)
+        try:
+            patch = {
+                "status": "Connected",
+                "resolved_ip": new_ip,
+                "last_connected_at": now_iso,
+                "last_error": "",
+                "reconnect_attempts": 0,
+            }
+            if info.get("changed") and prev_ip and new_ip:
+                patch["previous_ip"] = prev_ip
+                patch["last_ip_change_at"] = now_iso
+            store.record_connection_state(slot, patch)
+        finally:
+            store.close()
+
+    return {
+        "source_resolver": source_resolver,
+        "on_failure": on_failure,
+        "on_reconnect": on_reconnect,
+    }

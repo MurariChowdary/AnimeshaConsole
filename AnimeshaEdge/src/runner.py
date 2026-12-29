@@ -154,6 +154,8 @@ class Runner:
         self._exited: dict[str, dict] = {}
         # slot -> (consecutive failed scheduled starts, not before); see apply_schedules.
         self._schedule_backoff: dict[str, tuple[int, datetime | None]] = {}
+        # slot -> cameras explicitly stopped by the user; apply_schedules will not auto-start them.
+        self._manual_stopped: set[str] = set()
         with self._connect() as connection:
             connection.executescript(SCHEMA)
         self._migrate()
@@ -235,47 +237,66 @@ class Runner:
     ) -> list[str]:
         """The argv for one camera's capture service.
 
-        `--camera` rather than `--source` so the child resolves the address by
-        MAC itself, at the moment it starts -- which is what makes a restart
-        after the router moved the camera just work.
+        Routes per camera's independent AI configuration in config.db while preserving
+        face recognition (src.app), bright optical-flow belt mode (src.item_groups),
+        and Test Mode (src.test_mode) backward compatibility.
         """
-        if role == "belt":
-            return self._belt_command(slot, stream_port) + (extra or [])
         if role == "test":
             return self._test_command(slot, stream_port, extra)
+
+        # Inspect camera's independent AI config if present
+        ai_cfg = None
+        purpose = None
+        try:
+            from .config_store import ConfigStore
+            cs = ConfigStore(self.config_db)
+            cam = cs.camera(slot)
+            if cam:
+                purpose = cam.purpose
+                ai_cfg = cam.ai_config
+            cs.close()
+        except Exception:
+            cam = None
+
+        if purpose == "conveyor_counting" and ai_cfg:
+            mot_mode = (ai_cfg.get("motion", {}).get("mode") or "off").lower()
+            mod_id = (ai_cfg.get("model", {}).get("model_id") or "").lower()
+            if mot_mode == "bright_belt" or mod_id == "bright_belt_motion":
+                return self._belt_command(slot, stream_port) + (extra or [])
+            return self._unified_command(slot, stream_port) + (extra or [])
+
+        if purpose in ("people_counting", "general_detection", "custom") and ai_cfg:
+            return self._unified_command(slot, stream_port) + (extra or [])
+
+        if purpose == "face_recognition":
+            role = "face"
+
+        if role == "belt":
+            return self._belt_command(slot, stream_port) + (extra or [])
         module = "src.count" if role == "count" else "src.app"
-        # -u because Python block-buffers stdout when it is a file rather than a
-        # terminal, so everything the service print()s -- which gallery it
-        # loaded, which camera id it resolved, why it gave up -- sits in a 8 KB
-        # buffer instead of the log. The console shows that log when a service
-        # dies, and a log that only fills up after 8 KB is no use at the moment
-        # somebody needs it. OpenCV's own messages come from C stderr and were
-        # arriving already, which is what made the gap confusing.
         argv = [venv_python(), "-u", "-m", module, "--camera", slot, "--no-preview",
                 "--db", str(self.events_db), "--config-db", str(self.config_db)]
         if role != "count":
-            # The console's review workflow names people from saved crops, so a
-            # service started here has to be saving them or Name... has nothing
-            # to copy.
             argv.append("--save-faces")
             if body_reid:
-                # Opt-in and per-camera, not a global setting: it is worth its
-                # cost (a synchronous ~345ms frame-loop stall per new stranger
-                # minted -- see resolve_or_rejoin in strangers.py) only on a
-                # camera where strangers are actually fragmenting into several
-                # ids. The console surfaces that ratio per camera so this is a
-                # measured decision rather than a guess made once at setup.
                 argv.append("--body-reid")
         if stream_port:
-            # Bound to loopback, not the LAN: this exists so the console on
-            # this machine can read frames the capture process already has,
-            # rather than asking the camera for a second RTSP session it may
-            # not have to give (see stream.py). Anyone who wants the
-            # phone-visible stream still runs the service by hand with
-            # --stream-host 0.0.0.0.
             argv += ["--stream", "--stream-host", "127.0.0.1",
                      "--stream-port", str(stream_port)]
         return argv + (extra or [])
+
+    def _unified_command(self, slot: str, stream_port: int | None) -> list[str]:
+        """The unified config-driven worker (src.unified_worker) for one camera."""
+        argv = [
+            venv_python(), "-u", "-m", "src.unified_worker",
+            "--camera", slot,
+            "--config-db", str(self.config_db),
+            "--events-db", str(self.events_db),
+            "--belt-db", str(self.belt_db),
+        ]
+        if stream_port:
+            argv += ["--stream", "--stream-host", "127.0.0.1", "--stream-port", str(stream_port)]
+        return argv
 
     @property
     def belt_db(self) -> Path:
@@ -365,6 +386,7 @@ class Runner:
         body_reid: bool = False,
         extra: list[str] | None = None,
     ) -> dict:
+        self._manual_stopped.discard(slot)
         with self._lock:
             current = self.status(slot)
             if current["running"]:
@@ -467,6 +489,8 @@ class Runner:
         now = now or datetime.now()
         actions = []
         for camera in cameras:
+            if camera.slot in self._manual_stopped:
+                continue
             due = schedule_allows(camera.schedule, now) if camera.enabled else False
             if due is None:
                 continue
@@ -556,6 +580,7 @@ class Runner:
         return {"stopped": True, "pid": row["pid"]}
 
     def stop(self, slot: str) -> dict:
+        self._manual_stopped.add(slot)
         self._exited.pop(slot, None)
         row = self._record(slot)
         if row is None or not alive(row["pid"]):
@@ -566,3 +591,72 @@ class Runner:
         terminate_tree(pid, STOP_GRACE_SECONDS)
         self._forget(slot)
         return {"stopped": True, "pid": pid}
+
+    def restart(self, slot: str, role: str = "face", body_reid: bool = False) -> dict:
+        """Restart only the named camera slot without disturbing other cameras."""
+        if self.status(slot).get("running"):
+            self.stop(slot)
+            time.sleep(0.3)
+        return self.start(slot, role=role, body_reid=body_reid)
+
+    def start_test_video(self, slot: str, video_path: str, config_json_path: str) -> dict:
+        """Launch isolated Test Mode worker against a recorded video file without affecting production cameras."""
+        with self._lock:
+            if self.status(slot).get("running"):
+                self.stop(slot)
+                time.sleep(0.3)
+            self._exited.pop(slot, None)
+            log_path = self.log_dir / f"{slot}.log"
+            stream_port = free_port(STREAM_PORT_BASE + 20)
+            argv = [
+                venv_python(), "-u", "-m", "src.unified_worker",
+                "--camera", slot,
+                "--source", str(video_path),
+                "--config-db", str(self.config_db),
+                "--events-db", str(self.events_db),
+                "--belt-db", str(self.belt_db),
+                "--config-json", str(config_json_path),
+                "--test-mode",
+                "--stream", "--stream-host", "127.0.0.1", "--stream-port", str(stream_port),
+            ]
+            handle = open(log_path, "a", buffering=1, encoding="utf-8", errors="replace")
+            handle.write(f"\n=== {datetime.now().isoformat(timespec='seconds')} starting {' '.join(argv[1:])} ===\n")
+            process = subprocess.Popen(
+                argv,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                cwd=str(Path(__file__).resolve().parent.parent),
+                env=_child_env(),
+                **detached_popen_kwargs(),
+            )
+            with self._connect() as connection:
+                connection.execute(
+                    "INSERT INTO processes (slot, pid, role, started, log, stream_port) "
+                    "VALUES (?, ?, 'test', ?, ?, ?) "
+                    "ON CONFLICT(slot) DO UPDATE SET pid=excluded.pid, role='test', "
+                    "  started=excluded.started, log=excluded.log, stream_port=excluded.stream_port",
+                    (slot, process.pid, datetime.now().isoformat(timespec="seconds"), str(log_path), stream_port),
+                )
+        time.sleep(1.2)
+        if not alive(process.pid):
+            self._forget(slot)
+            return {"started": False, "error": "Test video worker exited immediately", "tail": self.tail(slot)}
+        return {"started": True, "pid": process.pid, "log": str(log_path), "stream_port": stream_port}
+
+    def check_resource_budget(self, candidate_slot: str | None = None) -> str | None:
+        """Warn when too many concurrent heavy ONNX camera workers are active on CPU-only hardware."""
+        import os
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT slot, pid FROM processes WHERE slot != ?", (SYNC_SLOT,)
+            ).fetchall()
+        active_slots = [r["slot"] for r in rows if alive(r["pid"]) and r["slot"] != candidate_slot]
+        cpu_count = os.cpu_count() or 4
+        if len(active_slots) >= 2:
+            return (
+                f"Hardware load warning: {len(active_slots)} other camera pipeline(s) ({', '.join(active_slots)}) "
+                f"are already active on {cpu_count} CPU threads. Running 3+ simultaneous neural pipelines may reduce FPS; "
+                f"consider setting Frame Stride = 2x or lower resolution (416p/512p)."
+            )
+        return None

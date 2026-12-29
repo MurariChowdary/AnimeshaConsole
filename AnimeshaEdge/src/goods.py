@@ -282,7 +282,8 @@ def main(argv: list[str] | None = None, detector=None) -> int:
                 snapshots = Path("data/snapshots")
                 snapshots.mkdir(parents=True, exist_ok=True)
                 path = snapshots / f"goods-{datetime.now():%Y%m%d-%H%M%S}.jpg"
-                cv2.imwrite(str(path), frame)
+                from . import evidence
+                evidence.imwrite(str(path), frame)
                 print(f"  snapshot -> {path}")
             if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break

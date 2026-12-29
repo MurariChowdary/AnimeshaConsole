@@ -284,14 +284,22 @@ def check(host: str, mac: str | None = None) -> CameraReport:
 
 
 def scan() -> list[CameraReport]:
-    """Every camera-looking device on this PC's /24, each checked."""
-    from .camera_config import arp_table, subnet_base, sweep_subnet
+    """Every camera-looking device on this PC's active LAN subnets, each checked."""
+    import ipaddress
+    from .camera_config import arp_table, local_ipv4_networks, sweep_subnet
 
-    base = subnet_base()
-    if not base:
+    nets = local_ipv4_networks()
+    if not nets:
         return []
     sweep_subnet(timeout=15.0)
-    by_ip = {ip: mac for mac, ip in arp_table().items() if ip.startswith(base + ".")}
+    by_ip: dict[str, str] = {}
+    for mac, ip in arp_table().items():
+        try:
+            addr = ipaddress.IPv4Address(ip)
+            if any(addr in net for _, net in nets):
+                by_ip[ip] = mac
+        except ValueError:
+            pass
     for ip in ws_discovery():
         by_ip.setdefault(ip, "")
     with ThreadPoolExecutor(32) as pool:

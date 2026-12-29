@@ -18,7 +18,8 @@ def draw_face(frame: np.ndarray, face: Face, show_landmarks: bool = False) -> No
     color = GREEN if face.identified else AMBER
     cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
 
-    label = f"{face.name}  {face.similarity:.2f}" if face.identified else f"Unknown  {face.similarity:.2f}"
+    base = f"{face.name}  {face.similarity:.2f}" if face.identified else f"Unknown  {face.similarity:.2f}"
+    label = f"{base} · {face.expression}" if getattr(face, "expression", None) else base
     (text_w, text_h), _ = cv2.getTextSize(label, FONT, 0.6, 2)
     top = max(y - text_h - 10, 0)
     cv2.rectangle(frame, (x, top), (x + text_w + 12, top + text_h + 10), color, cv2.FILLED)

@@ -25,10 +25,12 @@ request that a caller expects to return promptly.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -163,49 +165,123 @@ def arp_table() -> dict[str, str]:
     return table
 
 
-def subnet_base() -> str | None:
-    """The first three octets of this machine's LAN address, e.g. 192.168.29.
+_IPCONFIG_IPV4_RE = re.compile(r"IPv4 Address[^:]*:\s*(\d+\.\d+\.\d+\.\d+)")
+_IPCONFIG_MASK_RE = re.compile(r"Subnet Mask[^:]*:\s*(\d+\.\d+\.\d+\.\d+)")
+_POSIX_CIDR_RE = re.compile(r"\binet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)")
+_MAX_SWEEP_HOSTS = 1022  # Cap per-interface sweep at /22 so misconfigured /16 nets cannot hang
 
-    Was `ipconfig getifaddr en0`, which only exists on macOS and only finds the
-    interface when it happens to be called en0 -- see platform_compat.primary_ipv4.
-    """
+
+def local_ipv4_networks() -> list[tuple[str, ipaddress.IPv4Network]]:
+    """Enumerate active local IPv4 addresses and their actual CIDR networks (non-/24 safe)."""
+    nets: list[tuple[str, ipaddress.IPv4Network]] = []
+    seen_cidrs: set[str] = set()
+
+    def _add(ip_str: str, prefix_or_mask: str | int) -> None:
+        try:
+            ip_obj = ipaddress.IPv4Address(ip_str)
+            if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified:
+                return
+            net = ipaddress.IPv4Network(f"{ip_str}/{prefix_or_mask}", strict=False)
+            key = str(net)
+            if key not in seen_cidrs:
+                seen_cidrs.add(key)
+                nets.append((ip_str, net))
+        except Exception:
+            pass
+
+    if IS_WINDOWS:
+        try:
+            out = subprocess.run(
+                ["ipconfig"],
+                capture_output=True, text=True, timeout=6.0, **no_window_kwargs(),
+            ).stdout or ""
+            pending_ip: str | None = None
+            for line in out.splitlines():
+                m_ip = _IPCONFIG_IPV4_RE.search(line)
+                if m_ip:
+                    pending_ip = m_ip.group(1)
+                    continue
+                m_mask = _IPCONFIG_MASK_RE.search(line)
+                if m_mask and pending_ip:
+                    _add(pending_ip, m_mask.group(1))
+                    pending_ip = None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    else:
+        try:
+            out = subprocess.run(
+                ["ip", "-o", "-f", "inet", "addr", "show"],
+                capture_output=True, text=True, timeout=6.0, **no_window_kwargs(),
+            ).stdout or ""
+            for m in _POSIX_CIDR_RE.finditer(out):
+                _add(m.group(1), int(m.group(2)))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if not nets:
+        ip = primary_ipv4()
+        if ip and ip.count(".") == 3:
+            _add(ip, 24)
+    return nets
+
+
+def iter_sweep_hosts(networks: list[tuple[str, ipaddress.IPv4Network]] | None = None) -> list[str]:
+    """Return bounded list of candidate host IPs across active LAN interfaces."""
+    nets = networks if networks is not None else local_ipv4_networks()
+    targets: list[str] = []
+    seen: set[str] = set()
+    for local_ip, net in nets:
+        if net.num_addresses - 2 > _MAX_SWEEP_HOSTS:
+            # Slice a safe /22 centered on local_ip rather than sweeping tens of thousands of IPs
+            net = ipaddress.IPv4Network(f"{local_ip}/22", strict=False)
+        for host in net.hosts():
+            s = str(host)
+            if s != local_ip and s not in seen:
+                seen.add(s)
+                targets.append(s)
+    return targets
+
+
+def _ping_one(address: str, timeout_ms: int = 180) -> None:
+    try:
+        subprocess.run(
+            ping_args(address, timeout_ms=timeout_ms),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=max(0.5, timeout_ms / 1000.0 + 0.5),
+            **no_window_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def subnet_base() -> str | None:
+    """First three octets of this machine's primary LAN IPv4 address (kept for backward compatibility)."""
     ip = primary_ipv4()
     return ip.rsplit(".", 1)[0] if ip and ip.count(".") == 3 else None
 
 
-def sweep_subnet(timeout: float = 20.0) -> None:
-    """Ping every address on the /24 so the ARP cache learns the camera.
-
-    Only worth doing when a lookup has already missed. Pings to unused
-    addresses fail by design, so nothing here treats a failure as an error.
-    """
-    base = subnet_base()
-    if base is None:
+def sweep_subnet(timeout: float = 15.0, max_workers: int = 32) -> None:
+    """Bounded-concurrency ping sweep across active local NIC CIDR ranges to populate OS ARP cache."""
+    hosts = iter_sweep_hosts()
+    if not hosts:
         return
-    # ping_args spells "one ping, 150 ms" per platform. The old literal
-    # `-c1 -W150` was macOS-only: Windows rejects -c, and Linux reads -W in
-    # seconds, so each of the 254 pings there waited up to two and a half minutes.
-    processes = [
-        subprocess.Popen(
-            ping_args(f"{base}.{n}"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **no_window_kwargs(),
-        )
-        for n in range(1, 255)
-    ]
     deadline = time.monotonic() + timeout
-    for process in processes:
-        remaining = max(0.0, deadline - time.monotonic())
-        try:
-            process.wait(timeout=remaining)
-        except subprocess.TimeoutExpired:
-            process.kill()
+    with ThreadPoolExecutor(max_workers=max(4, min(max_workers, 48))) as pool:
+        futures = [pool.submit(_ping_one, addr) for addr in hosts]
+        for fut in futures:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                break
+            try:
+                fut.result(timeout=rem)
+            except Exception:
+                pass
 
 
 def locate(camera: CameraConfig, scan: bool = False) -> str | None:
     """This camera's current IP, or None if it cannot be found.
 
-    `scan=True` sweeps the subnet when the ARP cache has no answer. Callers
-    serving an HTTP request should leave it off -- see the module docstring.
+    `scan=True` sweeps active local networks when the ARP cache has no answer.
     """
     ip = arp_table().get(camera.mac)
     if ip is None and scan:

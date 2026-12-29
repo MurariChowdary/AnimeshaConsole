@@ -222,7 +222,7 @@ def mean_width_matrix(tracks_xyxy: np.ndarray, dets_xyxy: np.ndarray) -> np.ndar
 
 @dataclass
 class Track:
-    """One person, followed across detections."""
+    """One person or object, followed across detections."""
 
     track_id: int
     box: np.ndarray                      # xyxy, float
@@ -233,6 +233,9 @@ class Track:
     confirmed: bool = False
     consecutive_weak: int = 0
     history: deque = field(default_factory=lambda: deque(maxlen=DEFAULT_SMOOTHING))
+    class_id: int = -1
+    label: str = "object"
+    score: float = 0.0
 
     @property
     def centroid(self) -> np.ndarray:
@@ -280,13 +283,27 @@ class Track:
             shift = self.velocity * dt
         return self.box + np.array([shift[0], shift[1], shift[0], shift[1]])
 
-    def update(self, box: np.ndarray, dt: float, now: float) -> None:
+    def update(
+        self,
+        box: np.ndarray,
+        dt: float,
+        now: float,
+        label: str | None = None,
+        class_id: int | None = None,
+        score: float | None = None,
+    ) -> None:
         previous = self.centroid
         self.box = box
         self.hits += 1
         self.misses = 0
         self.last_seen = now
         self.history.append(self.box.copy())
+        if label is not None and label:
+            self.label = label
+        if class_id is not None and class_id >= 0:
+            self.class_id = class_id
+        if score is not None and score > 0:
+            self.score = score
 
         if dt > 0:
             instant = (self.centroid - previous) / dt
@@ -312,6 +329,7 @@ class MultiObjectTracker:
         birth_travel_widths_per_second: float = DEFAULT_BIRTH_TRAVEL_WIDTHS_PER_SECOND,
         birth_travel_max_widths: float = DEFAULT_BIRTH_TRAVEL_MAX_WIDTHS,
         max_weak_streak: int = DEFAULT_MAX_WEAK_STREAK,
+        class_aware: bool = False,
     ) -> None:
         self.high_threshold = high_threshold
         self.low_threshold = low_threshold
@@ -322,6 +340,7 @@ class MultiObjectTracker:
         self.birth_travel_widths_per_second = birth_travel_widths_per_second
         self.birth_travel_max_widths = birth_travel_max_widths
         self.max_weak_streak = max_weak_streak
+        self.class_aware = class_aware
 
         self.tracks: list[Track] = []
         self._next_id = 1
@@ -357,11 +376,29 @@ class MultiObjectTracker:
         # not enough here.
         gaps = np.array([max(now - t.last_seen, 0.0) for t in tracks], dtype=np.float32)
         widths = mean_width_matrix(predicted, observed)
+        distances = centroid_distance_matrix(predicted, observed)
+
+        # Baseline budget for person tracking
         budget = np.minimum(
             self.birth_travel_widths_per_second * gaps[:, None],
             self.birth_travel_max_widths,
         ) * widths
-        distances = centroid_distance_matrix(predicted, observed)
+
+        if self.class_aware:
+            # Distinguish stationary background clutter, newborn tracks, and moving carried objects
+            for ti, t in enumerate(tracks):
+                speed = float(np.linalg.norm(t.velocity))
+                if t.hits >= 3 and speed < 25.0:
+                    # 1. Stationary track: firmly bound to immediate pixel neighborhood
+                    budget[ti, :] = np.maximum(widths[ti, :] * 0.45, 60.0)
+                elif t.hits < 3:
+                    # 2. Newborn track: localized budget (cannot jump across the room)
+                    budget[ti, :] = np.clip(160.0 * max(gaps[ti], 1.0), 80.0, 180.0)
+                else:
+                    # 3. Confirmed moving track: allow walking speed projection along velocity
+                    walking_budget = np.clip(400.0 * gaps[ti], 120.0, 500.0)
+                    budget[ti, :] = np.maximum(budget[ti, :], walking_budget)
+
         within_budget = distances <= budget
 
         # Hungarian minimises, and it will happily pair a track with a detection
@@ -369,12 +406,59 @@ class MultiObjectTracker:
         # first and apply the gate afterwards, rather than trying to express
         norm_dist = distances / np.maximum(widths * 3.0, 1.0)
         cost = (1.0 - ious) + 0.3 * np.clip(norm_dist, 0.0, 2.0)
+
+        # Class-aware penalty: prevent matching across different incompatible classes
+        # Allow package family (box / package, suitcase, backpack, handbag, book) to match seamlessly
+        pkg_family = {"box / package", "box", "package", "suitcase", "backpack", "handbag", "book"}
+        def _compat(l1, l2):
+            if not l1 or not l2 or l1 == "object" or l2 == "object" or l1 == l2:
+                return True
+            if l1 in pkg_family and l2 in pkg_family:
+                return True
+            return False
+
+        if self.class_aware:
+            for ti, t in enumerate(tracks):
+                speed = float(np.linalg.norm(t.velocity))
+                is_stationary = (t.hits >= 3 and speed < 25.0)
+                is_newborn = (t.hits < 3)
+                t_lbl = getattr(t, "label", None)
+                for di, d in enumerate(detections):
+                    d_lbl = getattr(d, "label", None)
+                    # 1. Incompatible class penalty
+                    if t_lbl and t_lbl != "object" and d_lbl and not _compat(t_lbl, d_lbl):
+                        cost[ti, di] += 1000.0
+                    # 2. Clutter hijacking shield: prevent stationary items from stealing moving detections
+                    if is_stationary and ious[ti, di] < 0.10 and distances[ti, di] > 70.0:
+                        cost[ti, di] += 800.0
+                    # 3. Anti-teleport penalty: prevent newborn tracks from jumping across the room
+                    if is_newborn and distances[ti, di] > 180.0:
+                        cost[ti, di] += 1000.0
+                    # 4. Long-range jump penalty for any unpredicted cross-room association
+                    if distances[ti, di] > 220.0 and ious[ti, di] < 0.05:
+                        cost[ti, di] += 800.0
+
         track_idx, det_idx = linear_sum_assignment(cost)
 
         matches: list[tuple[Track, Detection]] = []
         matched_tracks: set[int] = set()
         matched_dets: set[int] = set()
         for ti, di in zip(track_idx, det_idx):
+            # Class-aware gate: reject match if classes conflict
+            if self.class_aware:
+                t_lbl = getattr(tracks[ti], "label", None)
+                d_lbl = getattr(detections[di], "label", None)
+                if not _compat(t_lbl, d_lbl):
+                    continue
+                # Stationary gate: reject matching stationary tracks to distant detections
+                speed = float(np.linalg.norm(tracks[ti].velocity))
+                if tracks[ti].hits >= 3 and speed < 25.0:
+                    if ious[ti, di] < 0.10 and distances[ti, di] > 70.0:
+                        continue
+                # Newborn gate: reject matching newborn tracks to distant cross-room detections
+                if tracks[ti].hits < 3 and distances[ti, di] > 180.0:
+                    continue
+
             newborn = tracks[ti].hits < 2
             gate = self.iou_gate_birth if newborn else self.iou_gate
             accepted = ious[ti, di] >= gate or within_budget[ti, di]
@@ -426,10 +510,16 @@ class MultiObjectTracker:
         for track, detection in matches:
             # Again per-track rather than per-tick: the velocity estimate has to
             # divide by the interval this track actually spans.
+            d_lbl = getattr(detection, "label", track.label)
+            d_cid = getattr(detection, "class_id", track.class_id)
+            d_score = getattr(detection, "score", track.score)
             track.update(
                 np.array(detection.xyxy, dtype=np.float32),
                 now - track.last_seen,
                 now,
+                label=d_lbl,
+                class_id=d_cid,
+                score=d_score,
             )
             if not track.confirmed and track.hits >= self.min_hits:
                 track.confirmed = True
@@ -445,6 +535,9 @@ class MultiObjectTracker:
                 box=box,
                 velocity=np.zeros(2, dtype=np.float32),
                 last_seen=now,
+                class_id=getattr(detection, "class_id", -1),
+                label=getattr(detection, "label", "object"),
+                score=getattr(detection, "score", 0.0),
             )
             track.history.append(box.copy())
             self.tracks.append(track)
@@ -455,7 +548,7 @@ class MultiObjectTracker:
         ]
         return [
             t for t in self.tracks
-            if t.confirmed and (t.misses == 0 or now - t.last_seen <= 0.6)
+            if t.confirmed and (t.misses == 0 or now - t.last_seen <= self.max_age_seconds)
         ]
 
     @property
